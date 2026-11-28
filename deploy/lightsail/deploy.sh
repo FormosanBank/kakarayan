@@ -104,6 +104,9 @@ main() {
 
   trap - ERR
   install -m 755 deploy.sh "$HOME/kakarayan-deploy"
+  # The new release is serving, so a cleanup failure must not fail the deploy.
+  docker compose run --rm --no-deps api .venv/bin/python -m api.prepare_release \
+    --prune --data-root /data < /dev/null || echo "warning: old generations were not removed" >&2
   echo "deployed $image with $release"
   status
 }
