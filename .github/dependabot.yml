@@ -19,6 +19,9 @@ updates:
       # Types follow the Node 22 runtime used in CI and Pages builds.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Playwright 1.65's Firefox 159 crashes during axe scans. 1.64.1 passes.
+      - dependency-name: "@playwright/test"
+        versions: ["1.65.x"]
       # typescript-eslint supports TypeScript below 6.1.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
