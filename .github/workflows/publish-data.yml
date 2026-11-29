@@ -18,15 +18,38 @@ on:
         required: true
         default: false
         type: boolean
+  # The maintainer's pushes to main release themselves once CI passes. See the prepare job.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
+# Ignored CI events get their own group, so they cannot replace a waiting release.
 concurrency:
-  group: formosanbank-data-release
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch'
+    || (github.event.workflow_run.event == 'push'
+    && github.event.workflow_run.conclusion == 'success'
+    && github.event.workflow_run.head_sha == github.sha
+    && github.event.workflow_run.actor.login == 'hunterschep'
+    && github.event.workflow_run.triggering_actor.login == 'hunterschep'))
+    && 'formosanbank-data-release' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Resolve immutable publication inputs
-    if: inputs.dry_run || github.ref == 'refs/heads/main'
+    # A CI event must be the maintainer's successful push that is still the tip of main.
+    if: >-
+      (github.event_name == 'workflow_dispatch'
+      && (inputs.dry_run || github.ref == 'refs/heads/main'))
+      || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.head_sha == github.sha
+      && github.event.workflow_run.actor.login == 'hunterschep'
+      && github.event.workflow_run.triggering_actor.login == 'hunterschep')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -34,9 +57,11 @@ jobs:
       actions: read
     outputs:
       source_commit: ${{ steps.source.outputs.source_commit }}
-      release_id: ${{ steps.source.outputs.release_id }}
+      release_id: ${{ steps.plan.outputs.release_id }}
+      rebuild: ${{ steps.plan.outputs.rebuild }}
+      verify_determinism: ${{ steps.plan.outputs.verify_determinism }}
     env:
-      SOURCE_REF: ${{ inputs.source_ref }}
+      SOURCE_REF: ${{ inputs.source_ref || 'main' }}
     steps:
       - name: Check out Kakarayan
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -82,6 +107,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python -m publisher.github_release --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
 
+      - name: Reuse the latest data release when nothing it was built from changed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+          NEW_RELEASE: ${{ steps.source.outputs.release_id }}
+          REQUESTED_DETERMINISM: ${{ inputs.verify_determinism || false }}
+        run: |
+          rebuild=true
+          verify="$REQUESTED_DETERMINISM"
+          release="$NEW_RELEASE"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            gh release download --repo "$GITHUB_REPOSITORY" \
+              --pattern release-manifest.json --dir "$RUNNER_TEMP/latest"
+            manifest="$RUNNER_TEMP/latest/release-manifest.json"
+            built="$(jq -er .kakarayan.commit "$manifest")"
+            git fetch -q --depth=1 origin "$built"
+            if ! git diff --quiet "$built" "$GITHUB_SHA" -- publisher schemas api/contract.json; then
+              verify=true
+            elif [ "$(jq -er .source.commit "$manifest")" = "$SOURCE_COMMIT" ] \
+              && git diff --quiet "$built" "$GITHUB_SHA" -- . \
+                ':!site' ':!docs' ':!deploy' ':!.github' ':(exclude,glob)*.md'; then
+              rebuild=false
+              release="$(jq -er .release_id "$manifest")"
+            fi
+          fi
+          echo "rebuild=$rebuild verify_determinism=$verify release_id=$release"
+          {
+            echo "rebuild=$rebuild"
+            echo "verify_determinism=$verify"
+            echo "release_id=$release"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Capture one public model catalogue
         run: |
           mkdir -p build/publication-inputs
@@ -115,6 +173,7 @@ jobs:
 
   build:
     name: Build and verify one complete release
+    if: ${{ needs.prepare.outputs.rebuild == 'true' }}
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -173,7 +232,7 @@ jobs:
           echo "Validated $RELEASE_ID from FormosanBank $SOURCE_COMMIT"
 
       - name: Transfer the release manifest for comparison
-        if: ${{ inputs.verify_determinism }}
+        if: ${{ needs.prepare.outputs.verify_determinism == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-manifest-${{ github.run_id }}
@@ -183,7 +242,7 @@ jobs:
 
       - name: Verify and reconcile the complete publication once
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
         shell: bash
         run: |
           rights=()
@@ -272,7 +331,7 @@ jobs:
 
   reproduce:
     name: Reproduce the build independently
-    if: ${{ inputs.verify_determinism }}
+    if: ${{ needs.prepare.outputs.verify_determinism == 'true' }}
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -400,23 +459,25 @@ jobs:
 
   deploy-api:
     name: Deploy the query API
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && (needs.publish.result == 'success'
+      || (needs.prepare.result == 'success' && needs.prepare.outputs.rebuild == 'false')) }}
     needs:
-      - build
+      - prepare
       - publish
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/deploy-api.yml
     with:
-      release_id: ${{ needs.build.outputs.release_id }}
+      release_id: ${{ needs.prepare.outputs.release_id }}
     secrets: inherit
 
   deploy-pages:
     name: Deploy GitHub Pages
     if: ${{ !cancelled() && needs.deploy-api.result == 'success' }}
     needs:
-      - build
+      - prepare
       - deploy-api
     permissions:
       contents: read
@@ -425,4 +486,4 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-pages.yml
     with:
-      release_id: ${{ needs.build.outputs.release_id }}
+      release_id: ${{ needs.prepare.outputs.release_id }}
