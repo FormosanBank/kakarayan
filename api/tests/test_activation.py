@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from api.prepare_release import prepare_release
+from api.prepare_release import prepare_release, prune_generations
 from api.release import ReleaseError, load_release
 from api.store import CorpusStore
 from publisher.build import build_release
@@ -122,6 +122,43 @@ def test_failed_activation_never_changes_current_generation(
         prepare_release(str(release.output / "release-manifest.json"), root)
     assert (root / "current").resolve() == original
     assert not list(root.glob(".staging-*"))
+
+
+def test_prune_keeps_only_the_selected_generations(tmp_path):
+    root = tmp_path / "data"
+    generations = root / "generations"
+    names = [f"fb-2024010{day}-1234567abcde" for day in range(1, 5)]
+    for name in (*names, "operator-notes"):
+        (generations / name).mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (generations / "fb-20240109-1234567abcde").symlink_to(outside)
+    (root / "formosanbank.sqlite").write_bytes(b"flat")
+
+    with pytest.raises(ReleaseError, match="must name a retained generation"):
+        prune_generations(root)
+    (root / "current").symlink_to("generations/fb-20240199-1234567abcde")
+    with pytest.raises(ReleaseError, match="must name a retained generation"):
+        prune_generations(root)
+    assert all((generations / name).is_dir() for name in names)
+
+    (root / "current").unlink()
+    (root / "current").symlink_to(f"generations/{names[3]}")
+    (root / "previous").symlink_to(f"generations/{names[1]}")
+    with (root / ".activation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(ReleaseError, match="Another release activation"):
+            prune_generations(root)
+
+    assert prune_generations(root) == [names[0], names[2]]
+    assert {path.name for path in generations.iterdir()} == {
+        names[1],
+        names[3],
+        "operator-notes",
+        "fb-20240109-1234567abcde",
+    }
+    assert outside.is_dir() and (root / "formosanbank.sqlite").exists()
+    assert prune_generations(root) == []
 
 
 def test_retained_generation_reactivation_needs_no_download(release, tmp_path, monkeypatch):

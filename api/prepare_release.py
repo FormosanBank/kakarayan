@@ -13,6 +13,8 @@ import shutil
 import tempfile
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
@@ -21,6 +23,7 @@ from api.limits import DATABASE_MAX_COMPRESSED_BYTES, DATABASE_MAX_EXPANDED_BYTE
 from api.release import ReleaseError, load_release
 
 _BUFFER_SIZE = 1024 * 1024
+_RELEASE_ID = re.compile(r"fb-[0-9]{8}-[0-9a-f]{7,12}")
 _MAX_ARTIFACT_BYTES = DATABASE_MAX_COMPRESSED_BYTES
 _MAX_DATABASE_BYTES = DATABASE_MAX_EXPANDED_BYTES
 
@@ -211,8 +214,8 @@ def _select_generation(root: Path, generation: Path) -> None:
     _sync_directory(root)
 
 
-def prepare_release(manifest_source: str, data_root: Path) -> Path:
-    """Stage and select a generation under an exclusive local activation lock."""
+@contextmanager
+def _activation_lock(data_root: Path) -> Iterator[Path]:
     root = data_root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if root.stat().st_uid != os.geteuid() or not os.access(root, os.W_OK):
@@ -222,9 +225,15 @@ def prepare_release(manifest_source: str, data_root: Path) -> Path:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ReleaseError("Another release activation is running") from error
+        yield root
+
+
+def prepare_release(manifest_source: str, data_root: Path) -> Path:
+    """Stage and select a generation under an exclusive local activation lock."""
+    with _activation_lock(data_root) as root:
         manifest, manifest_url = _read_manifest(manifest_source)
         release_id = manifest["release_id"]
-        if not re.fullmatch(r"fb-[0-9]{8}-[0-9a-f]{7,12}", release_id):
+        if not _RELEASE_ID.fullmatch(release_id):
             raise ReleaseError("Invalid release ID")
         artifact = _artifact(manifest)
         generations = root / "generations"
@@ -257,11 +266,38 @@ def prepare_release(manifest_source: str, data_root: Path) -> Path:
         return generation
 
 
+def prune_generations(data_root: Path) -> list[str]:
+    """Delete generations that neither selector names, once the current one is serving."""
+    with _activation_lock(data_root) as root:
+        generations = root / "generations"
+        current = root / "current"
+        selected = current.resolve()
+        if not current.is_symlink() or selected.parent != generations or not selected.is_dir():
+            raise ReleaseError("The current release selector must name a retained generation")
+        keep = {selected, (root / "previous").resolve()}
+        removed = []
+        for path in sorted(generations.iterdir()):
+            if path in keep or path.is_symlink() or not _RELEASE_ID.fullmatch(path.name):
+                continue
+            shutil.rmtree(path)
+            removed.append(path.name)
+        _sync_directory(generations)
+        return removed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--manifest")
+    action.add_argument(
+        "--prune", action="store_true", help="keep only the current and previous generations"
+    )
     parser.add_argument("--data-root", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.prune:
+        removed = prune_generations(args.data_root)
+        print(f"Removed old generations: {', '.join(removed) or 'none'}")
+        return 0
     generation = prepare_release(args.manifest, args.data_root)
     print(f"Selected {generation.name}. Restart the API to use this generation.")
     return 0

@@ -101,6 +101,8 @@ Delete the local key files after storing them.
    container keeps serving its own files.
 4. Restarts the API and waits until `/readyz` reports the release and image commit.
 5. Runs a dictionary query, a sentence search, and a sentence detail request.
+6. Removes every data generation except `current` and `previous`. A failure here only prints
+   a warning.
 
 If any step after the first change fails, it restores the previous checkout, `.env`, data
 generation, and containers. The same command works from an SSH session on the host:
