@@ -1,11 +1,12 @@
 # Publication and deployment
 
 Kakarayan publishes one immutable data release, activates that exact release in the query
-API, and then deploys the matching static site. One workflow does all three:
+API, and then deploys the matching static site. One workflow does all three, and it runs
+by itself after the maintainer pushes to `main`:
 
 ```text
 FormosanBank commit -> build and verify -> published data release
-                    -> query API on that release (approval required)
+                    -> query API on that release
                     -> Pages built against that API release
 ```
 
@@ -17,15 +18,18 @@ Configured once by an administrator:
 
 1. **Settings > Pages > Source** is **GitHub Actions**.
 2. Environments `data-release` and `github-pages` are limited to `main`.
-3. Environment `production` is limited to `main`, requires a maintainer's approval, and
-   holds two secrets:
+3. Only repository admins can update `main`. A ruleset also blocks force pushes and
+   deletion. `production` has no reviewer, so this protects its secrets and the host.
+   Keep it on.
+4. Environment `production` is limited to `main` and holds two secrets. **Deploy the query
+   API** also runs only when the maintainer named in `deploy-api.yml` starts or re-runs it.
    - `LIGHTSAIL_DEPLOY_KEY`: the private half of the restricted deploy key
      ([lightsail.md](lightsail.md#deploy-key)).
    - `LIGHTSAIL_KNOWN_HOSTS`: the host's pinned SSH host key line.
-4. Repository variables:
+5. Repository variables:
    - `KAKARAYAN_API_URL`: the API's public HTTPS base URL, no trailing slash.
    - `LIGHTSAIL_HOST`: the host's static IP.
-5. The software license stays present as `LICENSE.md`.
+6. The software license stays present as `LICENSE.md`.
 
 ## Pull request checks
 
@@ -41,7 +45,17 @@ adds Firefox, WebKit, mobile, and the constrained performance profile.
 
 ## Release
 
-Dispatch **Release** on `main` with:
+When CI passes on the maintainer's push to `main`, **Release** starts by itself. It skips
+the commit if a newer one is already on `main`. It compares that commit and FormosanBank
+`main` with the latest published data release:
+
+- If FormosanBank changed, or any Kakarayan file outside `site/`, `docs/`, `deploy/`,
+  `.github/`, and the root Markdown files did, it runs a full release. Changes to
+  `publisher/`, `schemas/`, or `api/contract.json` also turn on `verify_determinism`.
+- Otherwise it redeploys the API and Pages with that release, without rebuilding data.
+
+FormosanBank changes alone do not start a release. They ship with the next push, or when
+you dispatch **Release** on `main` with:
 
 - `source_ref`: the FormosanBank branch, tag, or commit, usually `main`;
 - `dry_run`: `true` to build and validate only;
@@ -59,8 +73,7 @@ The workflow:
 4. Uploads the assets, verifies each one against the manifest, and publishes the release.
    A partially uploaded draft from an interrupted run resumes only when every existing asset
    matches. Published releases are never changed.
-5. Waits for approval of the `production` environment, then deploys the API
-   (**Deploy the query API**).
+5. Deploys the API (**Deploy the query API**).
 6. Deploys Pages for the same release (**Deploy GitHub Pages**) and verifies the live site.
 
 A routine release takes about an hour of runner time. Lookups show as unavailable for the
@@ -112,6 +125,9 @@ Data releases are immutable, and the host keeps the previous generation.
    read model matches that release. `deploy.sh` reselects the retained generation without
    downloading it again.
 2. Dispatch **Deploy GitHub Pages** with the same prior release ID.
+
+The next push to `main` deploys the newest data again. To stay rolled back, disable the
+**Release** workflow in the Actions tab until the fix is ready.
 
 `deploy.sh` also rolls back by itself when activation, readiness, or its smoke queries fail.
 
