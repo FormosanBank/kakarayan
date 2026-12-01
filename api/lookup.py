@@ -370,7 +370,7 @@ def summarize_dictionary_evidence(
         maximum_chars=DICTIONARY_VALUE_MAX_CHARS,
     )
     truncated = truncated or shortened
-    rows, matched = evidence["rows"], evidence["matched"]
+    rows, matched, entries = evidence["rows"], evidence["matched"], evidence["entries"]
     raw_variants = list(dict.fromkeys(str(row["value"]) for row in rows if row.get("value")))
     variants, shortened = _bounded_values(
         raw_variants,
@@ -381,7 +381,9 @@ def summarize_dictionary_evidence(
         "meanings": meanings,
         "pronunciations": pronunciations,
         "variants": variants,
-        "corpus_ids": list(dict.fromkeys(str(row["corpus_id"]) for row in (*matched, *rows))),
+        "corpus_ids": list(
+            dict.fromkeys(str(row["corpus_id"]) for row in (*matched, *entries, *rows))
+        ),
         "examples": examples,
         "summary_truncated": truncated
         or shortened

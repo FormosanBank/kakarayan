@@ -127,7 +127,8 @@ does not build a browser search engine or a second source projection.
 - GitHub Releases serves immutable prepared downloads and the compressed query read model.
 - The Tokyo Lightsail Docker deployment serves the query API.
 - Its immutable SQLite read model includes language-scoped Formosan sentence, translation
-  sentence, and reverse-dictionary terms so lookup does not scan complete tier inventories.
+  sentence, reverse-dictionary, and dictionary-entry terms so lookup does not scan complete
+  tier inventories.
 - Hugging Face model services provide optional MT and ASR.
 - The FormosanBank documentation site (`formosanbank.github.io/FormosanBank`) is the
   maintained long-form documentation, embedded by the Docs route in English or Traditional
