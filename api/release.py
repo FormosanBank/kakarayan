@@ -29,6 +29,7 @@ REQUIRED_DATABASE_TABLES = frozenset(
         "publication_metadata",
         "tier_scope",
         "dictionary_terms",
+        "dictionary_entries",
         "formosan_sentence_terms",
         "translation_sentence_terms",
         "reverse_dictionary_terms",

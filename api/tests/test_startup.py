@@ -15,7 +15,12 @@ from api.limits import DEFAULT_SQLITE_PROGRESS_CALLBACKS
 
 @pytest.mark.parametrize(
     "table",
-    ["formosan_sentence_terms", "translation_sentence_terms", "reverse_dictionary_terms"],
+    [
+        "formosan_sentence_terms",
+        "translation_sentence_terms",
+        "reverse_dictionary_terms",
+        "dictionary_entries",
+    ],
 )
 def test_missing_required_search_table_stays_unready(settings, tmp_path, table: str) -> None:
     database_path = tmp_path / "incomplete-release.sqlite"

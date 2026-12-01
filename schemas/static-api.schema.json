@@ -18,7 +18,7 @@
   "properties": {
     "schema_version": {"const": "1.0.0"},
     "api_version": {"const": "v1"},
-    "read_model_version": {"const": 2},
+    "read_model_version": {"const": 3},
     "endpoint": {
       "enum": [
         "meta",

@@ -5,6 +5,11 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+# Definitions can fill all 12 meanings of a common word. Up to four word and morpheme
+# glosses, such as case labels, go after the first eight.
+_GLOSS_POSITION = 8
+_GLOSS_COUNT = 4
+
 
 def load_evidence(
     connection: sqlite3.Connection,
@@ -49,6 +54,29 @@ def load_evidence(
             (*parameters, json.dumps(missing)),
         ):
             rows_by_head[row["headword"]] = json.loads(row["evidence"])
+    lang_clause = "AND tr.xml_lang=?" if translation_language else ""
+    language_parameters: tuple[object, ...] = (
+        (translation_language,) if translation_language else ()
+    )
+    # Ranking inside each corpus and language puts every dictionary's first sense ahead of
+    # any second sense, so one long entry cannot fill the list.
+    entries: dict[str, list[dict[str, Any]]] = {head: [] for head in headwords}
+    for row in connection.execute(
+        f"""WITH senses AS (
+          SELECT h.value AS headword,t.corpus_id,tr.text,tr.xml_lang,
+                 tr.position AS first_position,ROW_NUMBER() OVER (
+                   PARTITION BY h.value,t.corpus_id,tr.xml_lang
+                   ORDER BY t.source_path,s.position,tr.position,tr.id) AS sense
+          FROM json_each(?) h JOIN dictionary_entries e ON e.headword=h.value
+          JOIN sentences s ON s.id=e.sentence_id JOIN texts t ON t.id=s.parent_id
+          JOIN translations tr ON tr.owner_type='sentence' AND tr.owner_id=s.id
+          WHERE {scope} AND tr.text<>'' {lang_clause}),
+        ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY headword
+          ORDER BY sense,corpus_id,xml_lang) AS ranking FROM senses)
+        SELECT * FROM ranked WHERE ranking<=40 ORDER BY headword,ranking""",
+        (json.dumps(headwords), *parameters, *language_parameters),
+    ):
+        entries[row["headword"]].append(dict(row))
     evidence = {}
     owners: list[tuple[str, str]] = []
     sentences: list[tuple[str, str]] = []
@@ -65,8 +93,14 @@ def load_evidence(
                 meaning_rows.append(
                     {"text": key[0], "xml_lang": key[1], "first_position": row["matched_position"]}
                 )
+        for row in entries[head]:
+            key = (row["text"], row["xml_lang"])
+            if key not in seen:
+                seen.add(key)
+                meaning_rows.append(row)
         evidence[head] = {
             "rows": rows,
+            "entries": entries[head],
             "matched": matched,
             "sentence_ids": sentence_ids,
             "truncated": len(candidates) > 2,
@@ -85,11 +119,8 @@ def load_evidence(
       FROM json_each(?)), owners AS (
       SELECT * FROM wanted UNION SELECT w.headword,m.id FROM wanted w
       JOIN morphemes m ON m.parent_id=w.owner_id)"""
-    lang_clause = "AND tr.xml_lang=?" if translation_language else ""
-    language_parameters: tuple[object, ...] = (
-        (translation_language,) if translation_language else ()
-    )
     if owners:
+        glosses: dict[str, list[dict[str, Any]]] = {}
         for row in connection.execute(
             f"""{selected}, meanings AS (
             SELECT o.headword,tr.text,tr.xml_lang,MIN(tr.position) first_position FROM owners o
@@ -105,7 +136,11 @@ def load_evidence(
                 item["text"] == row["text"] and item["xml_lang"] == row["xml_lang"]
                 for item in target
             ):
-                target.append(dict(row))
+                glosses.setdefault(row["headword"], []).append(dict(row))
+        for head, rows in glosses.items():
+            target = evidence[head]["meanings"]
+            target[_GLOSS_POSITION:_GLOSS_POSITION] = rows[:_GLOSS_COUNT]
+            target.extend(rows[_GLOSS_COUNT:])
         for row in connection.execute(
             f"""{selected}, pronunciations AS (
               SELECT o.headword,p.text,MIN(p.position) first_position FROM owners o

@@ -151,6 +151,6 @@ preserves locators, offsets, and provenance without silently copying source medi
 ## Versioning
 
 The HTTP/static API is `v1`; release/static envelope schemas are `1.0.0`; the read-model
-contract in `api/contract.json` is `2`; export recipes are `2.0.0`. These identify different
+contract in `api/contract.json` is `3`; export recipes are `2.0.0`. These identify different
 contracts. Query response types and browser validators are generated from `api/contracts.py`.
 A new source snapshot changes the release ID, not those contract versions.

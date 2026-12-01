@@ -40,6 +40,13 @@ token projection. Dictionary lookup searches the token projection and owner-leve
 `FORM` values. A translation-direction query searches S, W, and M `TRANSL` values tagged
 with the requested XML language. Reverse dictionary results place a matching source
 translation first so the displayed evidence and query highlight agree with the match.
+
+Dictionary meanings come from translated one-word sentences, which is how source
+dictionaries store headwords, then from W and M translations. Each corpus's first
+definition in each language comes before any second definition. The translation of a longer
+sentence is used only when a word has no other meaning. Results show at most 12 meanings.
+When definitions would fill the list, up to four W and M translations take its last places.
+
 When a concordance match exists only below the sentence level, its bounded summary evidence
 shows the matching tier and value so the collapsed result can highlight what matched.
 

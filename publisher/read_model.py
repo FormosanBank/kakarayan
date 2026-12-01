@@ -182,6 +182,24 @@ def add_indexes(connection: sqlite3.Connection) -> None:
         GROUP BY language_id, xml_lang, normalized, corpus_id, dialect,
                  headword, display_form;
 
+        -- Dictionary headwords are one-token sentences with a translation and no words.
+        -- Other translated one-word sentences match too, as they do in reverse lookup.
+        CREATE TABLE dictionary_entries (
+          headword TEXT NOT NULL,
+          sentence_id TEXT NOT NULL,
+          PRIMARY KEY (headword, sentence_id)
+        ) WITHOUT ROWID;
+
+        INSERT INTO dictionary_entries
+        SELECT tok.normalized, s.id
+        FROM sentences s
+        JOIN tokens tok ON tok.sentence_id = s.id
+        WHERE s.token_count = 1 AND tok.normalized <> '' AND EXISTS (
+          SELECT 1 FROM translations tr
+          WHERE tr.owner_type = 'sentence' AND tr.owner_id = s.id AND tr.text <> ''
+        )
+        GROUP BY tok.normalized, s.id;
+
         CREATE VIEW sentence_view AS
         SELECT
           s.id AS sentence_id,
