@@ -2,8 +2,8 @@ name: Monitor
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
-    - cron: "41 6 * * 1"
+    - cron: "11,41 * * * *"
+    - cron: "26 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   uptime:
     name: Public API answers real queries
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/30 * * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '11,41 * * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -49,13 +49,13 @@ jobs:
           [[ "$HEALTHY" == true ]]
 
   freshness:
-    name: Live data is no more than 30 days behind FormosanBank
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '41 6 * * 1'
+    name: Live data is no more than 7 days behind FormosanBank
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '26 6 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      TITLE: Kakarayan data is more than 30 days behind FormosanBank
+      TITLE: Kakarayan data is more than 7 days behind FormosanBank
     steps:
       - name: Compare the live source with FormosanBank main
         shell: bash
@@ -66,9 +66,9 @@ jobs:
           behind=$(( ($(date -d "$main_date" +%s) - $(date -d "$live_date" +%s)) / 86400 ))
           echo "Live source $live is $behind days behind FormosanBank main."
           issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
-          if (( behind <= 30 )); then
+          if (( behind <= 7 )); then
             [[ -z "$issue" ]] || gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --comment "Now $behind days behind."
           elif [[ -z "$issue" ]]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
-              --body "The live release is built from FormosanBank $live, $behind days older than main. Dispatch the Release workflow."
+              --body "The live release is built from FormosanBank $live, $behind days older than main. Check the latest scheduled Release run."
           fi
