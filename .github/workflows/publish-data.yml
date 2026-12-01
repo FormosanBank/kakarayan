@@ -23,11 +23,14 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # Once a day, release FormosanBank changes that are not live yet.
+  schedule:
+    - cron: "23 18 * * *"
 
 # Ignored CI events get their own group, so they cannot replace a waiting release.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'workflow_dispatch'
+    ${{ (github.event_name != 'workflow_run'
     || (github.event.workflow_run.event == 'push'
     && github.event.workflow_run.conclusion == 'success'
     && github.event.workflow_run.head_sha == github.sha
@@ -43,6 +46,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch'
       && (inputs.dry_run || github.ref == 'refs/heads/main'))
+      || github.event_name == 'schedule'
       || (github.event_name == 'workflow_run'
       && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.conclusion == 'success'
@@ -58,7 +62,7 @@ jobs:
     outputs:
       source_commit: ${{ steps.source.outputs.source_commit }}
       release_id: ${{ steps.plan.outputs.release_id }}
-      rebuild: ${{ steps.plan.outputs.rebuild }}
+      action: ${{ steps.plan.outputs.action }}
       verify_determinism: ${{ steps.plan.outputs.verify_determinism }}
     env:
       SOURCE_REF: ${{ inputs.source_ref || 'main' }}
@@ -107,7 +111,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python -m publisher.github_release --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
 
-      - name: Reuse the latest data release when nothing it was built from changed
+      - name: Decide whether to rebuild, redeploy the latest data, or do nothing
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,10 +119,17 @@ jobs:
           NEW_RELEASE: ${{ steps.source.outputs.release_id }}
           REQUESTED_DETERMINISM: ${{ inputs.verify_determinism || false }}
         run: |
-          rebuild=true
+          action=rebuild
           verify="$REQUESTED_DETERMINISM"
           release="$NEW_RELEASE"
-          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+          live=""
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            live="$(curl -fsS --retry 3 --max-time 20 \
+              https://formosanbank.github.io/kakarayan/api/v1/meta.json | jq -er .source.commit)"
+          fi
+          if [ "$live" = "$SOURCE_COMMIT" ]; then
+            action=none
+          elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
             gh release download --repo "$GITHUB_REPOSITORY" \
               --pattern release-manifest.json --dir "$RUNNER_TEMP/latest"
             manifest="$RUNNER_TEMP/latest/release-manifest.json"
@@ -129,13 +140,13 @@ jobs:
             elif [ "$(jq -er .source.commit "$manifest")" = "$SOURCE_COMMIT" ] \
               && git diff --quiet "$built" "$GITHUB_SHA" -- . \
                 ':!site' ':!docs' ':!deploy' ':!.github' ':(exclude,glob)*.md'; then
-              rebuild=false
+              action=redeploy
               release="$(jq -er .release_id "$manifest")"
             fi
           fi
-          echo "rebuild=$rebuild verify_determinism=$verify release_id=$release"
+          echo "action=$action verify_determinism=$verify release_id=$release"
           {
-            echo "rebuild=$rebuild"
+            echo "action=$action"
             echo "verify_determinism=$verify"
             echo "release_id=$release"
           } >> "$GITHUB_OUTPUT"
@@ -173,7 +184,7 @@ jobs:
 
   build:
     name: Build and verify one complete release
-    if: ${{ needs.prepare.outputs.rebuild == 'true' }}
+    if: ${{ needs.prepare.outputs.action == 'rebuild' }}
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -230,6 +241,33 @@ jobs:
           fi
           echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
           echo "Validated $RELEASE_ID from FormosanBank $SOURCE_COMMIT"
+
+      - name: Stop an automatic release that loses data
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        env:
+          LATEST: https://github.com/${{ github.repository }}/releases/latest/download
+        shell: bash
+        run: |
+          mkdir build/latest
+          for name in release-manifest.json site-metadata.zip; do
+            curl -fsSL --retry 3 -o "build/latest/$name" "$LATEST/$name"
+          done
+          for release in latest data-release; do
+            unzip -p "build/$release/site-metadata.zip" v1/corpora.json \
+              | jq -er '.data[].id' | sort > "build/$release-corpora.txt"
+          done
+          comm -23 build/latest-corpora.txt build/data-release-corpora.txt > build/losses.txt
+          jq -rn --slurpfile old build/latest/release-manifest.json \
+            --slurpfile new build/data-release/release-manifest.json \
+            '$old[0].counts | to_entries[] | . as {$key, $value}
+             | ($new[0].counts[$key] // 0) as $now | select($now < $value * 0.95)
+             | "\($key): \($value) -> \($now)"' >> build/losses.txt
+          if [[ -s build/losses.txt ]]; then
+            echo "Removed corpora, or record counts down more than 5%:"
+            cat build/losses.txt
+            echo "If this is expected, dispatch Release by hand."
+            exit 1
+          fi
 
       - name: Transfer the release manifest for comparison
         if: ${{ needs.prepare.outputs.verify_determinism == 'true' }}
@@ -461,7 +499,7 @@ jobs:
     name: Deploy the query API
     if: >-
       ${{ !cancelled() && (needs.publish.result == 'success'
-      || (needs.prepare.result == 'success' && needs.prepare.outputs.rebuild == 'false')) }}
+      || (needs.prepare.result == 'success' && needs.prepare.outputs.action == 'redeploy')) }}
     needs:
       - prepare
       - publish

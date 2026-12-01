@@ -2,7 +2,7 @@
 
 Kakarayan publishes one immutable data release, activates that exact release in the query
 API, and then deploys the matching static site. One workflow does all three, and it runs
-by itself after the maintainer pushes to `main`:
+by itself after the maintainer pushes to `main`, and daily when FormosanBank has changed:
 
 ```text
 FormosanBank commit -> build and verify -> published data release
@@ -22,7 +22,8 @@ Configured once by an administrator:
    deletion. `production` has no reviewer, so this protects its secrets and the host.
    Keep it on.
 4. Environment `production` is limited to `main` and holds two secrets. **Deploy the query
-   API** also runs only when the maintainer named in `deploy-api.yml` starts or re-runs it.
+   API** also runs only when the maintainer named in `deploy-api.yml` starts or re-runs it,
+   or on the first attempt of the daily release.
    - `LIGHTSAIL_DEPLOY_KEY`: the private half of the restricted deploy key
      ([lightsail.md](lightsail.md#deploy-key)).
    - `LIGHTSAIL_KNOWN_HOSTS`: the host's pinned SSH host key line.
@@ -54,8 +55,17 @@ the commit if a newer one is already on `main`. It compares that commit and Form
   `publisher/`, `schemas/`, or `api/contract.json` also turn on `verify_determinism`.
 - Otherwise it redeploys the API and Pages with that release, without rebuilding data.
 
-FormosanBank changes alone do not start a release. They ship with the next push, or when
-you dispatch **Release** on `main` with:
+Once a day, **Release** also compares FormosanBank `main` with the live site. If they match,
+it does nothing. If not, it releases the current Kakarayan `main` with one batch of changes,
+using the rules above. The API image for that commit must still be available, and CI keeps it
+for 90 days. If it has expired, re-run CI for that commit.
+
+Nobody reviews the data before an automatic release. It stops before publishing if a corpus
+is gone, or if any record count in the manifest is down more than 5% from the latest release.
+GitHub marks the run as failed, and later automatic rebuilds stop too until the source is
+fixed or you review the change and dispatch **Release** yourself, which skips this check.
+
+To release by hand, dispatch **Release** on `main` with:
 
 - `source_ref`: the FormosanBank branch, tag, or commit, usually `main`;
 - `dry_run`: `true` to build and validate only;
@@ -126,7 +136,7 @@ Data releases are immutable, and the host keeps the previous generation.
    downloading it again.
 2. Dispatch **Deploy GitHub Pages** with the same prior release ID.
 
-The next push to `main` deploys the newest data again. To stay rolled back, disable the
+The next push to `main` or daily check deploys the newest data again. To stay rolled back, disable the
 **Release** workflow in the Actions tab until the fix is ready.
 
 `deploy.sh` also rolls back by itself when activation, readiness, or its smoke queries fail.
@@ -141,9 +151,11 @@ The next push to `main` deploys the newest data again. To stay rolled back, disa
 
 ## Monitoring
 
-**Monitor** runs every 30 minutes against the public API. It checks readiness, release
-identity, and one real query, opens an issue when they fail, and closes it on recovery.
+**Monitor** is scheduled every 30 minutes against the public API, but GitHub delays and skips
+scheduled runs. In November 2026 they were usually about 7 hours apart, so do not rely on it
+to catch an outage quickly. It checks readiness, release identity, and one real query, opens
+an issue when they fail, and closes it on recovery.
 
-Weekly, it opens an issue when the live data is more than 30 days behind FormosanBank `main`.
+Daily, it opens an issue when the live data is more than 7 days behind FormosanBank `main`.
 
 GitHub pauses scheduled workflows after 60 days without repository activity.
