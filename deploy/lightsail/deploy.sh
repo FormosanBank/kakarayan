@@ -38,6 +38,12 @@ main() {
   manifest_url() {
     echo "$releases/data-$1/release-manifest.json"
   }
+  # The API opens the selected data generation at startup. Recreate it even when its image
+  # is unchanged, as in a data-only release, then apply any other service changes.
+  start_services() {
+    docker compose up -d --no-deps --force-recreate api
+    docker compose up -d --remove-orphans
+  }
 
   exec 9> "$repo/.deploy.lock"
   flock -n 9 || { echo "another deploy is running" >&2; exit 1; }
@@ -64,7 +70,7 @@ main() {
       docker compose run --rm --no-deps api .venv/bin/python -m api.prepare_release \
         --manifest "$(manifest_url "$previous_release")" --data-root /data || true
     fi
-    docker compose up -d --remove-orphans
+    start_services
   }
   trap rollback ERR
 
@@ -81,7 +87,7 @@ main() {
   echo "activating $release"
   docker compose run --rm --no-deps api .venv/bin/python -m api.prepare_release \
     --manifest "$(manifest_url "$release")" --data-root /data
-  docker compose up -d --remove-orphans
+  start_services
 
   echo "waiting for readiness"
   for _ in $(seq 60); do
