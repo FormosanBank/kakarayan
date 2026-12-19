@@ -47,7 +47,9 @@ LANGUAGE_SLUGS = {
     "tsou": "tsu",
     "yami": "tao",
 }
-FORMOSAN_LANGUAGE_NAMES = [
+
+# Language names exactly as the translation Space's language dropdown lists them.
+TRANSLATION_SPACE_LANGUAGES = [
     "Amis",
     "Atayal",
     "Bunun",
@@ -59,32 +61,18 @@ FORMOSAN_LANGUAGE_NAMES = [
     "Saaroa",
     "Saisiyat",
     "Sakizaya",
-    "Seediq",
-    "Taroko",
+    "Seediq / Truku",
     "Thao",
     "Tsou",
     "Yami / Tao",
 ]
+# The organization cannot host Gradio Spaces without a paid plan, so the translation Space
+# runs on free ZeroGPU under a maintainer's account. The models stay in the organization.
 KNOWN_SPACES: dict[str, dict[str, object]] = {
-    "FormosanBank/formosan-mt": {
+    "hunterschep/formosan-mt": {
         "tasks": ["translation"],
         "api_name": "/translate",
-        "supported_languages": FORMOSAN_LANGUAGE_NAMES,
-    },
-    "FormosanBank/formosan_asr": {
-        "tasks": ["automatic-speech-recognition"],
-        "api_name": "/transcribe",
-        "supported_languages": FORMOSAN_LANGUAGE_NAMES,
-    },
-    "FormosanBank/Amis_ASR_transcription": {
-        "tasks": ["automatic-speech-recognition"],
-        "api_name": None,
-        "supported_languages": ["Amis"],
-    },
-    "FormosanBank/paiwan_transcription": {
-        "tasks": ["automatic-speech-recognition"],
-        "api_name": None,
-        "supported_languages": ["Paiwan"],
+        "supported_languages": TRANSLATION_SPACE_LANGUAGES,
     },
 }
 
@@ -221,12 +209,12 @@ def configured_services(
     for repository, configuration in KNOWN_SPACES.items():
         item = present_spaces.get(repository) if present_spaces is not None else None
         present = item is not None
-        slug = repository.rsplit("/", 1)[-1]
+        owner, slug = repository.split("/", 1)
         reported_host = item.get("host") if item else None
         api_url = (
             str(reported_host)
             if isinstance(reported_host, str) and reported_host.startswith("https://")
-            else f"https://{ORGANIZATION.lower()}-{slug.replace('_', '-')}.hf.space"
+            else f"https://{owner.lower()}-{slug.replace('_', '-')}.hf.space"
         )
         service_rows.append(
             {
@@ -241,8 +229,8 @@ def configured_services(
                 "checked_at": checked_at if present else None,
                 "third_party_notice": (
                     "This action sends the text or audio you select directly to a public "
-                    "Hugging Face Space operated by FormosanBank. Hugging Face may process "
-                    "infrastructure logs under its own terms."
+                    "Hugging Face Space that runs FormosanBank's models. Hugging Face may "
+                    "process infrastructure logs under its own terms."
                 ),
             }
         )
@@ -263,7 +251,12 @@ def configured_model_catalog(generated_at: str) -> dict[str, object]:
 def build_model_catalog(*, timeout: float = 15.0) -> dict[str, object]:
     """Collect current public organization metadata from the official Hub API."""
     models = _get_json(f"{HF_API}/models?author={ORGANIZATION}&limit=100&full=true", timeout)
-    spaces = _get_json(f"{HF_API}/spaces?author={ORGANIZATION}&limit=100&full=true", timeout)
+    owners = sorted({repository.split("/", 1)[0] for repository in KNOWN_SPACES})
+    spaces = [
+        item
+        for owner in owners
+        for item in _get_json(f"{HF_API}/spaces?author={owner}&limit=100&full=true", timeout)
+    ]
     model_rows = [
         _model_row(item)
         for item in models

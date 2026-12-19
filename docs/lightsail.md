@@ -179,3 +179,12 @@ Snapshots are billed per stored GB.
 The API container gets 1,400 MiB and Caddy 128 MiB. Query concurrency stays at two, with one
 analytical lane, because the plan has two vCPUs. Upsize only if latency, swap use, or memory
 pressure regress. The host does not run MT or ASR models; those stay on Hugging Face.
+
+## Space keep-alive
+
+The `space-keepalive` service requests each model Space's API description
+(`/gradio_api/info`) every 30 to 90 minutes, so a free Space does not fall asleep and make
+the next visitor wait several minutes for it to start. The request runs no model and uses
+no GPU quota, and no visitor data is sent. `KAKARAYAN_KEEPALIVE_URLS` in `.env` overrides
+the space-separated list of URLs. Check it with
+`docker compose logs --tail 5 space-keepalive`.

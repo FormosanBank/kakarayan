@@ -197,6 +197,14 @@ export interface TranslationRequest {
   dialect: string;
 }
 
+// Direction labels exactly as the translation Space's radio buttons name them.
+const SPACE_DIRECTIONS: Record<TranslationRequest["direction"], string> = {
+  "Formosan → English": "Formosan → English",
+  "English → Formosan": "English → Formosan",
+  "Formosan → Chinese": "Formosan → 中文",
+  "Chinese → Formosan": "中文 → Formosan",
+};
+
 export async function translate(
   request: TranslationRequest,
   service: BrowserModelService,
@@ -207,13 +215,11 @@ export async function translate(
     service.endpoint,
     {
       text: request.text,
-      direction_label: request.direction,
-      formosan_language: request.language,
-      source_domain: "Unknown / general",
-      dialect: request.dialect || "Default / unknown",
-      max_new_tokens: 96,
-      num_beams: 4,
-      repetition_penalty: 1.15,
+      direction_label: SPACE_DIRECTIONS[request.direction],
+      language: request.language,
+      // The Space treats any dialect it has no tag for, including "Any", as unknown.
+      dialect: request.dialect || "Any",
+      beams: 4,
     },
     options,
   );

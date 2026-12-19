@@ -24,7 +24,11 @@ interface TranslationResult {
 
 function serviceLanguageName(language: Language | undefined, supported: string[]): string {
   if (!language) return "";
-  const aliases: Record<string, string> = {Truku: "Taroko", Yami: "Yami / Tao"};
+  const aliases: Record<string, string> = {
+    Seediq: "Seediq / Truku",
+    Truku: "Seediq / Truku",
+    Yami: "Yami / Tao",
+  };
   const candidate = aliases[language.name] ?? language.name;
   return supported.includes(candidate) ? candidate : language.name;
 }
@@ -99,7 +103,7 @@ export function TranslationTool({
     const request: Readonly<TranslationRequest> = Object.freeze({
       text: text.trim(), direction,
       language: serviceLanguageName(language, service.supported_languages),
-      dialect: selectedDialect || "Default / unknown",
+      dialect: selectedDialect || "Any",
     });
     const languageId = language.id;
     const modelId = model?.id ?? "";

@@ -29,8 +29,8 @@ const catalog: ModelCatalog = {
   models: [],
   services: [{
     id: "mt",
-    space: "FormosanBank/formosan-mt",
-    url: "https://huggingface.co/spaces/FormosanBank/formosan-mt",
+    space: "hunterschep/formosan-mt",
+    url: "https://huggingface.co/spaces/hunterschep/formosan-mt",
     api_url: null,
     api_name: "/translate",
     tasks: ["translation"],
