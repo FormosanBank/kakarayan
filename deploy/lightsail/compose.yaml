@@ -58,6 +58,34 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Free Hugging Face Spaces sleep when idle, and waking one takes minutes. A light GET of
+  # each Space's API description every 30 to 90 minutes keeps it awake without using GPU
+  # quota: no model runs.
+  space-keepalive:
+    image: curlimages/curl:8.24.0
+    environment:
+      KAKARAYAN_KEEPALIVE_URLS: ${KAKARAYAN_KEEPALIVE_URLS:-https://hunterschep-formosan-mt.hf.space/gradio_api/info}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          for url in $$KAKARAYAN_KEEPALIVE_URLS; do
+            curl -fsS -o /dev/null --max-time 120 "$$url" && echo "awake $$url" || echo "no answer $$url"
+          done
+          sleep $$((1800 + RANDOM % 3600))
+        done
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 32m
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
 volumes:
   caddy_data:
   caddy_config:

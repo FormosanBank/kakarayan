@@ -84,7 +84,7 @@
       ],
       "properties": {
         "id": {"type": "string", "pattern": "^service_"},
-        "space": {"type": "string", "pattern": "^FormosanBank/"},
+        "space": {"type": "string", "pattern": "^(FormosanBank|hunterschep)/"},
         "url": {"type": "string", "format": "uri"},
         "api_url": {"type": ["string", "null"], "format": "uri"},
         "api_name": {"type": ["string", "null"], "pattern": "^/"},

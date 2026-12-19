@@ -55,7 +55,7 @@ const request = {
   dialect: "Coastal",
 };
 const translationService = {
-  space: "FormosanBank/formosan-mt",
+  space: "hunterschep/formosan-mt",
   endpoint: "/translate",
 };
 const asrService = {
@@ -90,7 +90,7 @@ describe("public model adapters", () => {
     ]);
     expect(mock.submit).toHaveBeenCalledWith(
       "/translate",
-      expect.objectContaining({text: "five", formosan_language: "Amis"}),
+      {text: "five", direction_label: "English → Formosan", language: "Amis", dialect: "Coastal", beams: 4},
     );
     expect(gradio.connect).toHaveBeenCalledWith(
       translationService.space,
@@ -215,6 +215,21 @@ describe("public model adapters", () => {
     forgetModelRunHistory();
     expect(Object.keys(localStorage)).toEqual(["kakarayan-locale"]);
     localStorage.clear();
+  });
+
+  it("names Chinese directions and an unknown dialect the way the Space expects", async () => {
+    const mock = service([{type: "data", data: ["Minokay to cingra."]}]);
+    gradio.connect.mockResolvedValue(mock.client);
+
+    await translate(
+      {...request, text: "他回家了。", direction: "Chinese → Formosan", dialect: ""},
+      translationService,
+      options().value,
+    );
+    expect(mock.submit).toHaveBeenCalledWith(
+      "/translate",
+      expect.objectContaining({direction_label: "中文 → Formosan", dialect: "Any"}),
+    );
   });
 
   it("maps ASR output and refuses oversized audio before upload", async () => {

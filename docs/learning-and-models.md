@@ -32,6 +32,14 @@ The published model catalogue identifies available FormosanBank Hugging Face ser
 language and dialect coverage, tasks, licenses, limitations, and routes. The browser calls
 the named provider directly.
 
+Translation uses the four FormosanBank NLLB-200 models through the
+[`hunterschep/formosan-mt`](https://huggingface.co/spaces/hunterschep/formosan-mt) Space.
+It runs on a free ZeroGPU Space under a maintainer's account, because the organization
+cannot host Gradio Spaces without a paid plan. The models run on the Space's CPU (about one
+second per sentence), so requests use no ZeroGPU quota and visitors need no Hugging Face
+account. The Lightsail host only keeps the Space awake
+(see [lightsail.md](lightsail.md#space-keep-alive)).
+
 Model requests:
 
 - require explicit consent;
