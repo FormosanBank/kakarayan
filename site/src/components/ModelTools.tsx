@@ -35,11 +35,20 @@ export function TranslationTool({
   selectedDialect: string;
   active?: boolean;
 }) {
-  const {number, tx} = useI18n();
+  const {dialectName, number, tx} = useI18n();
   const [text, setText] = useState("");
   const [direction, setDirection] =
     useState<TranslationRequest["direction"]>("English → Formosan");
-  const contextKey = JSON.stringify([selectedLanguageId, selectedDialect, text, direction]);
+  const language = languages.find((item) => item.id === selectedLanguageId) ?? languages[0];
+  const dialects = (language?.dialects ?? []).filter((value) => value !== "unknown");
+  const scopeKey = JSON.stringify([selectedLanguageId, selectedDialect]);
+  const [choice, setChoice] = useState({scopeKey, dialect: ""});
+  // A model writing Formosan has to pick a dialect, so the reader names one or says "Any".
+  const dialect = (choice.scopeKey === scopeKey && choice.dialect)
+    || (dialects.includes(selectedDialect) ? selectedDialect : "")
+    || (dialects.length === 1 ? dialects[0] ?? "" : "");
+  const needsDialect = direction.endsWith("Formosan") && dialects.length > 1 && !dialect;
+  const contextKey = JSON.stringify([selectedLanguageId, dialect, text, direction]);
   const [consentKey, setConsentKey] = useState<string | null>(null);
   const consent = consentKey === contextKey;
   const [savedResult, setResult] = useState<TranslationResult | null>(null);
@@ -49,7 +58,6 @@ export function TranslationTool({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const startedAt = useRef(0);
-  const language = languages.find((item) => item.id === selectedLanguageId) ?? languages[0];
   const service = catalog.services.find(
     (item) =>
       item.tasks.includes("translation") &&
@@ -85,14 +93,14 @@ export function TranslationTool({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!active || !consent || !text.trim() || !language || !service?.api_name || !serviceReady) return;
+    if (!active || !consent || needsDialect || !text.trim() || !language || !service?.api_name || !serviceReady) return;
     controller.current?.abort();
     const next = new AbortController();
     controller.current = next;
     const request: Readonly<TranslationRequest> = Object.freeze({
       text: text.trim(), direction,
       language: spaceLanguageName(language.name, service.supported_languages),
-      dialect: selectedDialect || "Any",
+      dialect: dialect || "Any",
     });
     const languageId = language.id;
     const modelId = model?.id ?? "";
@@ -224,7 +232,23 @@ export function TranslationTool({
           </label>
           <label className="field">
             {tx("Dialect", "方言")}
-            <input value={selectedDialect || tx("Default / unknown", "預設／未知")} readOnly />
+            {dialects.length > 1 ? (
+              <select
+                value={dialect}
+                onChange={(event) => {
+                  controller.current?.abort();
+                  setResult(null);
+                  setConsentKey(null);
+                  setChoice({scopeKey, dialect: event.target.value});
+                }}
+              >
+                {!dialect && <option value="">{tx("Choose a dialect…", "請選擇方言…")}</option>}
+                {dialects.map((value) => <option key={value} value={value}>{dialectName(value)}</option>)}
+                <option value="Any">{tx("Not sure", "不確定")}</option>
+              </select>
+            ) : (
+              <input value={dialect || tx("Default / unknown", "預設／未知")} readOnly />
+            )}
           </label>
         </div>
         <label className="field">
@@ -268,6 +292,7 @@ export function TranslationTool({
             disabled={
               !serviceReady ||
               !consent ||
+              needsDialect ||
               !text.trim() ||
               !["idle", "complete", "cancelled", "error"].includes(stage)
             }
