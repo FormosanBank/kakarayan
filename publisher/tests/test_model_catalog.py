@@ -31,8 +31,13 @@ def test_public_model_catalog_maps_models_and_services() -> None:
             "runtime": {"stage": "RUNNING", "domains": [{"stage": "READY"}]},
         },
     ]
-    with patch("publisher.model_catalog._get_json", side_effect=[models, spaces]):
+    with patch("publisher.model_catalog._get_json", side_effect=[models, spaces]) as get_json:
         catalog = build_model_catalog()
+
+    # Without these flags the Hub leaves out licenses, scores, and Space state.
+    models_url, spaces_url = (call.args[0] for call in get_json.call_args_list)
+    assert "cardData=true" in models_url and "config=true" in models_url
+    assert "runtime=true" in spaces_url
 
     model_rows = cast(list[dict[str, object]], catalog["models"])
     service_rows = cast(list[dict[str, object]], catalog["services"])
