@@ -128,6 +128,48 @@ describe("translation progress", () => {
     expect(container.querySelector(".machine-output")).toHaveTextContent("lima");
   });
 
+  it("asks for a dialect before writing a language that has several", async () => {
+    const puyuma = {...language, id: "lang_puyuma", name: "Puyuma", dialects: ["Nanwang", "Zhiben", "unknown"]};
+    vi.mocked(translate).mockResolvedValue({text: "lima"});
+    await act(async () => root.render(
+      <I18nProvider><RoutingProvider>
+        <TranslationTool catalog={{...catalog, services: catalog.services.map((item) => ({...item, supported_languages: ["Puyuma"]}))}}
+          languages={[puyuma]} selectedLanguageId={puyuma.id} selectedDialect="" />
+      </RoutingProvider></I18nProvider>,
+    ));
+    const consent = () => container.querySelector<HTMLInputElement>('.consent input[type="checkbox"]');
+    const button = () => [...container.querySelectorAll("button")].find((item) => item.textContent === "Translate");
+    const picker = container.querySelectorAll("select")[1];
+    if (!picker) throw new Error("Dialect picker not found");
+    expect([...picker.options].map((item) => item.value)).toEqual(["", "Nanwang", "Zhiben", "Any"]);
+    await act(async () => input(container, "textarea", "five"));
+    await act(async () => consent()?.click());
+    expect(button()).toBeDisabled();
+    await act(async () => {
+      picker.value = "Zhiben";
+      picker.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+    await act(async () => consent()?.click());
+    expect(button()).toBeEnabled();
+    await act(async () => button()?.click());
+    expect(vi.mocked(translate).mock.calls[0]?.[0]).toMatchObject({language: "Puyuma", dialect: "Zhiben"});
+  });
+
+  it("names the only dialect of a language without asking", async () => {
+    vi.mocked(translate).mockResolvedValue({text: "lima"});
+    const truku = {...language, id: "lang_truku", name: "Truku", dialects: ["Truku"]};
+    await act(async () => root.render(
+      <I18nProvider><RoutingProvider>
+        <TranslationTool catalog={{...catalog, services: catalog.services.map((item) => ({...item, supported_languages: ["Seediq / Truku"]}))}}
+          languages={[truku]} selectedLanguageId={truku.id} selectedDialect="" />
+      </RoutingProvider></I18nProvider>,
+    ));
+    await act(async () => input(container, "textarea", "five"));
+    await act(async () => container.querySelector<HTMLInputElement>('.consent input[type="checkbox"]')?.click());
+    await act(async () => [...container.querySelectorAll("button")].find((item) => item.textContent === "Translate")?.click());
+    expect(vi.mocked(translate).mock.calls[0]?.[0]).toMatchObject({language: "Seediq / Truku", dialect: "Truku"});
+  });
+
   it("requires opt-in and links the provider privacy policy", () => {
     const translateButton = [...container.querySelectorAll("button")]
       .find((button) => button.textContent === "Translate");

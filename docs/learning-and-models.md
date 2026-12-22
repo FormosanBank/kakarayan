@@ -32,6 +32,9 @@ The published model catalogue identifies available FormosanBank Hugging Face ser
 language and dialect coverage, tasks, licenses, limitations, and routes. The browser calls
 the named provider directly.
 
+Translating into a language with several dialects needs a dialect, because the model otherwise guesses one and
+is often wrong. The form takes the site's dialect filter, asks when none is set, and accepts "Not sure".
+
 Translation uses the four FormosanBank NLLB-200 models through the
 [`hunterschep/formosan-mt`](https://huggingface.co/spaces/hunterschep/formosan-mt) Space.
 Speech recognition uses the `w2v-bert-2.0-formosan-asr` model and its language models through
