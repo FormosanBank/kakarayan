@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useRef, useState, type ChangeEvent} from "react";
 
-import {transcribe, type ServiceStage} from "../modelServices";
+import {spaceLanguageName, transcribe, type ServiceStage} from "../modelServices";
 import {useI18n} from "../i18n";
 import {wordError} from "../recorderMetrics";
 import {NavigationBlocker} from "../routing";
@@ -20,18 +20,14 @@ const ASR_LANGUAGES = [
   "Saaroa",
   "Saisiyat",
   "Sakizaya",
-  "Seediq",
-  "Taroko",
+  "Seediq / Truku",
   "Thao",
   "Tsou",
   "Yami / Tao",
 ];
 
-function serviceLanguageName(language: string, supported: string[]): string {
-  const aliases: Record<string, string> = {Truku: "Taroko", Yami: "Yami / Tao"};
-  const candidate = aliases[language] ?? language;
-  return supported.includes(candidate) ? candidate : language;
-}
+// The one model behind the speech Space; it covers every language.
+const ASR_MODEL = "FormosanBank/w2v-bert-2.0-formosan-asr";
 
 export function Recorder({
   catalog,
@@ -77,17 +73,9 @@ export function Recorder({
     ? service.supported_languages
     : ASR_LANGUAGES;
   const [language, setLanguage] = useState(
-    serviceLanguageName(selectedLanguage, asrLanguages),
+    spaceLanguageName(selectedLanguage, asrLanguages),
   );
-  const modelSlug =
-    language === "Yami / Tao"
-      ? "yami"
-      : language.toLocaleLowerCase().replaceAll(/[^a-z]+/gu, "-");
-  const model = catalog.models.find(
-    (item) =>
-      item.task === "automatic-speech-recognition" &&
-      item.repository.toLocaleLowerCase().endsWith(`-${modelSlug}`),
-  );
+  const model = catalog.models.find((item) => item.repository === ASR_MODEL);
   const comparison = useMemo(
     () => (asrResult?.reference.trim() ? wordError(asrResult.reference, asrResult.text) : null),
     [asrResult],

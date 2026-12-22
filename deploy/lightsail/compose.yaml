@@ -64,7 +64,7 @@ services:
   space-keepalive:
     image: curlimages/curl:8.24.0
     environment:
-      KAKARAYAN_KEEPALIVE_URLS: ${KAKARAYAN_KEEPALIVE_URLS:-https://hunterschep-formosan-mt.hf.space/gradio_api/info}
+      KAKARAYAN_KEEPALIVE_URLS: ${KAKARAYAN_KEEPALIVE_URLS:-https://hunterschep-formosan-mt.hf.space/gradio_api/info https://hunterschep-formosan-asr.hf.space/gradio_api/info}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |

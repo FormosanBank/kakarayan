@@ -7,10 +7,13 @@ import {translate} from "./modelServices";
 import {Learn} from "./pages/Learn";
 import {RoutingProvider} from "./routing";
 import {saveCard} from "./study";
+import type * as ModelServicesModule from "./modelServices";
 import type * as StudyModule from "./study";
 import {appFixture} from "./test/fixtures";
 
-vi.mock("./modelServices", () => ({translate: vi.fn(), transcribe: vi.fn()}));
+vi.mock("./modelServices", async (original) => ({
+  ...await original<typeof ModelServicesModule>(), translate: vi.fn(), transcribe: vi.fn(),
+}));
 vi.mock("./study", async (original) => ({
   ...await original<typeof StudyModule>(), saveCard: vi.fn(),
 }));
