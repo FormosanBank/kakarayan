@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent} from "react";
 
-import {translate, type ServiceStage, type TranslationRequest} from "../modelServices";
+import {spaceLanguageName, translate, type ServiceStage, type TranslationRequest} from "../modelServices";
 import {useI18n} from "../i18n";
 import {Link, NavigationBlocker} from "../routing";
 import {manualStudyCard, saveCard} from "../study";
@@ -20,17 +20,6 @@ interface TranslationResult {
   languageId: string;
   modelId: string;
   contextKey: string;
-}
-
-function serviceLanguageName(language: Language | undefined, supported: string[]): string {
-  if (!language) return "";
-  const aliases: Record<string, string> = {
-    Seediq: "Seediq / Truku",
-    Truku: "Seediq / Truku",
-    Yami: "Yami / Tao",
-  };
-  const candidate = aliases[language.name] ?? language.name;
-  return supported.includes(candidate) ? candidate : language.name;
 }
 
 export function TranslationTool({
@@ -67,7 +56,7 @@ export function TranslationTool({
       item.api_name &&
       (!language ||
         !item.supported_languages.length ||
-        item.supported_languages.includes(serviceLanguageName(language, item.supported_languages)) ||
+        item.supported_languages.includes(spaceLanguageName(language.name, item.supported_languages)) ||
         item.supported_languages.includes(language.iso639_3)),
   );
   const serviceReady = Boolean(service?.api_name && service.status !== "unavailable");
@@ -102,7 +91,7 @@ export function TranslationTool({
     controller.current = next;
     const request: Readonly<TranslationRequest> = Object.freeze({
       text: text.trim(), direction,
-      language: serviceLanguageName(language, service.supported_languages),
+      language: spaceLanguageName(language.name, service.supported_languages),
       dialect: selectedDialect || "Any",
     });
     const languageId = language.id;

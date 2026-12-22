@@ -226,6 +226,17 @@ export async function translate(
   return modelText(data, "translation");
 }
 
+/** The Spaces list some languages under two names; the site uses one of them. */
+export function spaceLanguageName(name: string, supported: string[]): string {
+  const aliases: Record<string, string> = {
+    Seediq: "Seediq / Truku",
+    Truku: "Seediq / Truku",
+    Yami: "Yami / Tao",
+  };
+  const candidate = aliases[name] ?? name;
+  return supported.includes(candidate) ? candidate : name;
+}
+
 export async function transcribe(
   language: string,
   audio: Blob,
@@ -238,7 +249,7 @@ export async function transcribe(
     service.space,
     service.endpoint,
     // A chosen file's own name stays on the device; the Space gets an unnamed blob.
-    {language_name: language, audio_path: handle_file(new Blob([audio], {type: audio.type}))},
+    {audio: handle_file(new Blob([audio], {type: audio.type})), language, use_lm: true},
     options,
   );
   return modelText(data, "speech recognition");

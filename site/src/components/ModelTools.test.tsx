@@ -1,12 +1,15 @@
 const serviceMock = vi.hoisted(() => ({translate: vi.fn()}));
 
-vi.mock("../modelServices", () => ({translate: serviceMock.translate}));
+vi.mock("../modelServices", async (original) => ({
+  ...await original<typeof ModelServicesModule>(), translate: serviceMock.translate,
+}));
 
 import {act} from "react";
 import {createRoot, type Root} from "react-dom/client";
 
 import {I18nProvider} from "../i18n";
 import {translate} from "../modelServices";
+import type * as ModelServicesModule from "../modelServices";
 import {RoutingProvider} from "../routing";
 import type {Language, ModelCatalog} from "../types";
 import {TranslationTool} from "./ModelTools";

@@ -11,6 +11,7 @@ vi.mock("@gradio/client", () => ({
 import {
   closeModelServiceConnections,
   forgetModelRunHistory,
+  spaceLanguageName,
   transcribe,
   translate,
   type ServiceStage,
@@ -59,7 +60,7 @@ const translationService = {
   endpoint: "/translate",
 };
 const asrService = {
-  space: "FormosanBank/formosan_asr",
+  space: "hunterschep/formosan-asr",
   endpoint: "/transcribe",
 };
 
@@ -232,6 +233,13 @@ describe("public model adapters", () => {
     );
   });
 
+  it("uses the names the Spaces list for languages with two", () => {
+    const supported = ["Amis", "Seediq / Truku", "Yami / Tao"];
+    expect(["Amis", "Truku", "Seediq", "Yami"].map((name) => spaceLanguageName(name, supported))).toEqual([
+      "Amis", "Seediq / Truku", "Seediq / Truku", "Yami / Tao",
+    ]);
+  });
+
   it("maps ASR output and refuses oversized audio before upload", async () => {
     const mock = service([{type: "data", data: ["fangcalay", "asr metadata"]}]);
     gradio.connect.mockResolvedValue(mock.client);
@@ -243,7 +251,7 @@ describe("public model adapters", () => {
     expect(gradio.handleFile).toHaveBeenCalledWith(expect.any(Blob));
     expect(mock.submit).toHaveBeenCalledWith(
       "/transcribe",
-      expect.objectContaining({language_name: "Amis"}),
+      expect.objectContaining({language: "Amis", use_lm: true}),
     );
 
     const oversized = new Blob([new Uint8Array(25 * 1024 * 1024 + 1)]);

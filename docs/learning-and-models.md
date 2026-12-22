@@ -34,10 +34,12 @@ the named provider directly.
 
 Translation uses the four FormosanBank NLLB-200 models through the
 [`hunterschep/formosan-mt`](https://huggingface.co/spaces/hunterschep/formosan-mt) Space.
-It runs on a free ZeroGPU Space under a maintainer's account, because the organization
-cannot host Gradio Spaces without a paid plan. The models run on the Space's CPU (about one
-second per sentence), so requests use no ZeroGPU quota and visitors need no Hugging Face
-account. The Lightsail host only keeps the Space awake
+Speech recognition uses the `w2v-bert-2.0-formosan-asr` model and its language models through
+[`hunterschep/formosan-asr`](https://huggingface.co/spaces/hunterschep/formosan-asr).
+Both are free ZeroGPU Spaces under a maintainer's account, because the organization
+cannot host Gradio Spaces without a paid plan. The models run on the Spaces' CPUs, so
+requests use no ZeroGPU quota and visitors need no Hugging Face account. The Lightsail host
+only keeps the Spaces awake
 (see [lightsail.md](lightsail.md#space-keep-alive)).
 
 Model requests:

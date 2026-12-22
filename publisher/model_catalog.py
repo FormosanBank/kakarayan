@@ -48,8 +48,8 @@ LANGUAGE_SLUGS = {
     "yami": "tao",
 }
 
-# Language names exactly as the translation Space's language dropdown lists them.
-TRANSLATION_SPACE_LANGUAGES = [
+# Language names exactly as both Spaces' language dropdowns list them.
+SPACE_LANGUAGES = [
     "Amis",
     "Atayal",
     "Bunun",
@@ -66,13 +66,18 @@ TRANSLATION_SPACE_LANGUAGES = [
     "Tsou",
     "Yami / Tao",
 ]
-# The organization cannot host Gradio Spaces without a paid plan, so the translation Space
-# runs on free ZeroGPU under a maintainer's account. The models stay in the organization.
+# The organization cannot host Gradio Spaces without a paid plan, so its two
+# Spaces run on free ZeroGPU under a maintainer's account. The models stay in the organization.
 KNOWN_SPACES: dict[str, dict[str, object]] = {
     "hunterschep/formosan-mt": {
         "tasks": ["translation"],
         "api_name": "/translate",
-        "supported_languages": TRANSLATION_SPACE_LANGUAGES,
+        "supported_languages": SPACE_LANGUAGES,
+    },
+    "hunterschep/formosan-asr": {
+        "tasks": ["automatic-speech-recognition"],
+        "api_name": "/transcribe",
+        "supported_languages": SPACE_LANGUAGES,
     },
 }
 

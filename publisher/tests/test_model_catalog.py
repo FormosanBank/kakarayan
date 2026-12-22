@@ -19,10 +19,10 @@ def test_public_model_catalog_maps_models_and_services() -> None:
             },
         },
         {
-            "id": "FormosanBank/formosan-asr-amis",
+            "id": "FormosanBank/w2v-bert-2.0-formosan-asr",
             "pipeline_tag": "automatic-speech-recognition",
             "lastModified": "2026-07-28T06:48:44.000Z",
-            "cardData": {"license": "cc-by-4.0", "language": ["ami"]},
+            "cardData": {"license": "cc-by-nc-sa-4.0", "language": ["ami"]},
         },
     ]
     spaces = [
@@ -37,8 +37,8 @@ def test_public_model_catalog_maps_models_and_services() -> None:
     model_rows = cast(list[dict[str, object]], catalog["models"])
     service_rows = cast(list[dict[str, object]], catalog["services"])
     assert [row["task"] for row in model_rows] == [
-        "automatic-speech-recognition",
         "translation",
+        "automatic-speech-recognition",
     ]
     translation = next(row for row in model_rows if row["task"] == "translation")
     assert translation["license"] == "cc-by-nc-4.0"
@@ -49,5 +49,9 @@ def test_public_model_catalog_maps_models_and_services() -> None:
     assert service_rows[0]["api_url"] == "https://hunterschep-formosan-mt.hf.space"
     assert service_rows[0]["checked_at"]
     assert "Seediq / Truku" in cast(list[str], service_rows[0]["supported_languages"])
-    assert len(service_rows) == 1
+    speech = service_rows[1]
+    assert speech["space"] == "hunterschep/formosan-asr"
+    assert speech["api_name"] == "/transcribe"
+    assert speech["status"] == "unavailable"
+    assert len(service_rows) == 2
     assert "Hugging Face" in str(service_rows[0]["third_party_notice"])
