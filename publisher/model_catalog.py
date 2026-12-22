@@ -257,7 +257,8 @@ def build_model_catalog(*, timeout: float = 15.0) -> dict[str, object]:
     """Collect current public organization metadata from the official Hub API."""
     # The list endpoints leave out card details, model configuration, and Space state unless asked.
     models = _get_json(
-        f"{HF_API}/models?author={ORGANIZATION}&limit=100&full=true&cardData=true&config=true", timeout
+        f"{HF_API}/models?author={ORGANIZATION}&limit=100&full=true&cardData=true&config=true",
+        timeout,
     )
     owners = sorted({repository.split("/", 1)[0] for repository in KNOWN_SPACES})
     spaces = [
