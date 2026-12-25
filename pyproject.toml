@@ -14,7 +14,7 @@ dependencies = [
 publisher = [
     "jsonschema>=4.23",
     "lxml>=5.0",
-    "pyarrow>=20,<27",
+    "pyarrow>=20,<28",
     "pycldf>=1.43,<3",
 ]
 dev = [
