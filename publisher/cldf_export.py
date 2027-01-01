@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pycldf import Generic
 
+from api.layout import child_range
 from publisher.archive import directory_entries, write_zip
 from publisher.release_db import open_release
 
@@ -42,25 +43,24 @@ def _examples(
     """Stream examples so a full release does not reside in Python memory."""
     for row in connection.execute(
         """
-        SELECT sentence_id, language_id, source_path, source_xml_id,
+        SELECT key, sentence_id, language_id, source_path, source_xml_id,
                COALESCE(standard_form, original_form, '') AS primary_text
-        FROM sentence_view
-        ORDER BY source_path, source_ordinal, sentence_id
+        FROM sentence_view ORDER BY key
         """
     ):
+        keys = child_range(row["key"])
         words = [
             item[0]
             for item in connection.execute(
-                "SELECT surface FROM tokens WHERE sentence_id = ? ORDER BY position",
-                (row["sentence_id"],),
+                "SELECT surface FROM token_data WHERE key BETWEEN ? AND ? ORDER BY key", keys
             )
         ]
         translations = [
             item[0]
             for item in connection.execute(
-                "SELECT text FROM translations "
-                "WHERE owner_type = 'sentence' AND owner_id = ? ORDER BY position",
-                (row["sentence_id"],),
+                "SELECT text FROM translation_data "
+                "WHERE key BETWEEN ? AND ? AND level = 1 ORDER BY key",
+                keys,
             )
         ]
         primary_text = row["primary_text"] or " ".join(words)

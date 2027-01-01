@@ -223,12 +223,9 @@ def test_fixture_release_is_valid_and_deterministic(public_repo: Path, tmp_path:
     with closing(sqlite3.connect(first.output / "formosanbank.sqlite")) as database:
         assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert database.execute("SELECT COUNT(*) FROM translations").fetchone() == (4,)
-        assert database.execute("SELECT COUNT(*) FROM formosan_sentence_terms").fetchone() == (6,)
-        assert database.execute("SELECT COUNT(*) FROM translation_sentence_terms").fetchone() == (
-            4,
-        )
-        assert database.execute("SELECT COUNT(*) FROM reverse_dictionary_terms").fetchone() == (2,)
-        assert database.execute("SELECT COUNT(*) FROM dictionary_entries").fetchone() == (0,)
+        assert database.execute("SELECT COUNT(*) FROM headword_sentences").fetchone() == (4,)
+        assert database.execute("SELECT COUNT(*) FROM headword_glosses").fetchone() == (2,)
+        assert database.execute("SELECT COUNT(*) FROM headword_definitions").fetchone() == (0,)
         embedded_meta = json.loads(
             database.execute(
                 "SELECT value_json FROM publication_metadata WHERE key = 'meta'"
@@ -329,18 +326,11 @@ def test_multi_cue_media_gets_interchange_files(public_repo: Path, tmp_path: Pat
     release = build_release(public_repo, tmp_path / "release", include_prepared=False)
     database = release.output / "formosanbank.sqlite"
     with closing(sqlite3.connect(database)) as connection:
-        sentence_ids = [
-            row[0] for row in connection.execute("SELECT id FROM sentences ORDER BY id")
-        ]
         connection.execute(
             """
-            INSERT INTO audio (
-              id, owner_type, owner_id, position, file, url, start, end,
-              start_raw, end_raw, source, duration, availability_status, attributes_json
-            ) VALUES (?, 'sentence', ?, 0, 'sentence.wav', NULL, 4.0, 5.0,
-                      '4.0', '5.0', NULL, 1.0, 'unknown', '{}')
-            """,
-            ("audio_second_cue", sentence_ids[1]),
+            INSERT INTO audio_data (key, hash, level, owner, position, file, start, "end")
+            SELECT (MAX(key) << 20), x'00', 1, 0, 0, 'sentence.wav', 4.0, 5.0 FROM sentence_data
+            """
         )
         connection.commit()
 
@@ -376,9 +366,9 @@ def test_cldf_streams_and_validates_large_source_fields(
     with closing(sqlite3.connect(database)) as connection:
         connection.execute(
             """
-            UPDATE translations
+            UPDATE translation_data
             SET text = ?
-            WHERE rowid = (SELECT MIN(rowid) FROM translations)
+            WHERE key = (SELECT MIN(key) FROM translation_data)
             """,
             (large_translation,),
         )

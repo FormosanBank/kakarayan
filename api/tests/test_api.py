@@ -6,10 +6,14 @@ import io
 import json
 import logging
 import sqlite3
+import subprocess
 import zipfile
 from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
 from typing import cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -22,8 +26,8 @@ from api.limits import (
     QUERY_MAX_CHARS,
     SEARCH_PAGE_MAX_ROWS,
 )
-from api.lookup import SearchScope
 from api.store import CorpusStore
+from publisher.build import build_release
 
 
 def release_path(client: TestClient, path: str) -> str:
@@ -105,17 +109,16 @@ def test_summary_is_bounded_without_truncating_record_detail(settings: Settings)
     complete_text = "x" * 5000
     complete_gloss = "g" * 5000
     with closing(sqlite3.connect(settings.database_path)) as connection, connection:
-        sentence_id = connection.execute(
-            "SELECT owner_id FROM forms WHERE owner_type = 'sentence' AND text = 'lima waco'"
-        ).fetchone()[0]
         connection.execute(
-            "UPDATE forms SET text = ? WHERE owner_type = 'sentence' AND owner_id = ?",
-            (complete_text, sentence_id),
+            "UPDATE form_data SET text = ? WHERE level = 1 AND key >> 20 = "
+            "(SELECT key >> 20 FROM form_data WHERE level = 1 AND text = 'lima waco')",
+            (complete_text,),
         )
         connection.execute(
-            "UPDATE translations SET text = ? WHERE owner_type = 'morpheme' AND text = 'FIVE'",
+            "UPDATE translation_data SET text = ? WHERE level = 3 AND text = 'FIVE'",
             (complete_gloss,),
         )
+        connection.execute("UPDATE headword_glosses SET text = ?", (complete_gloss,))
     with TestClient(create_app(settings)) as client:
         result = client.get(
             release_path(client, "concordance"),
@@ -144,8 +147,8 @@ def test_bidirectional_dictionary_and_concordance(client: TestClient) -> None:
     assert dictionary.json()["items"][0]["headword"] == "lima"
     assert dictionary.json()["items"][0]["summary_truncated"] is False
     assert dictionary.json()["items"][0]["meanings"] == [
-        {"text": "FIVE", "xml_lang": "eng"},
         {"text": "five.word", "xml_lang": "eng"},
+        {"text": "FIVE", "xml_lang": "eng"},
     ]
 
     chinese_meaning = client.get(
@@ -254,28 +257,11 @@ def test_bidirectional_dictionary_and_concordance(client: TestClient) -> None:
 
 def test_reverse_dictionary_prioritizes_the_matching_translation(settings: Settings) -> None:
     with closing(sqlite3.connect(settings.database_path)) as connection, connection:
-        owner_type, owner_id = connection.execute(
-            "SELECT owner_type, owner_id FROM translations WHERE normalized = 'five.word'"
-        ).fetchone()
-        connection.execute("UPDATE translations SET position = 100 WHERE normalized = 'five.word'")
+        connection.execute("UPDATE translation_data SET position = 100 WHERE text = 'five.word'")
         connection.executemany(
-            """
-            INSERT INTO translations (
-              id, owner_type, owner_id, position, text, unclear, xml_lang,
-              kind, version, notes, normalized, attributes_json, inline_markup_json
-            ) VALUES (?, ?, ?, ?, ?, 0, 'eng', '', '', '', ?, '{}', '[]')
-            """,
-            [
-                (
-                    f"translation_decoy_{position}",
-                    owner_type,
-                    owner_id,
-                    position,
-                    f"decoy {position:02d}",
-                    f"decoy {position:02d}",
-                )
-                for position in range(13)
-            ],
+            "INSERT INTO translation_data SELECT key + 100 + ?1, hash, level, owner, ?1, unclear, "
+            "annotation, 'decoy ' || ?1, NULL FROM translation_data WHERE text = 'five.word'",
+            [(position,) for position in range(13)],
         )
 
     with TestClient(create_app(settings)) as client:
@@ -491,14 +477,10 @@ def test_dataset_translations_expand_by_language_and_xml_order(
     with closing(sqlite3.connect(settings.database_path)) as connection, connection:
         connection.execute(
             """
-            INSERT INTO translations
-            SELECT id || '-alternative', owner_type, owner_id, position + 100,
-                   'A second English rendering.', unclear, xml_lang, kind, version,
-                   notes, 'a second english rendering.', attributes_json, inline_markup_json
-            FROM translations
-            WHERE owner_type = 'sentence' AND xml_lang = 'eng'
-            ORDER BY position
-            LIMIT 1
+            INSERT INTO translation_data
+            SELECT key + 100, hash, level, owner, position + 100, unclear, annotation,
+                   'A second English rendering.', NULL
+            FROM translation_data WHERE text = 'A fictional translated line.'
             """
         )
 
@@ -564,15 +546,12 @@ def test_dataset_rejects_pathologically_wide_translation_output(settings: Settin
             WITH RECURSIVE numbers(value) AS (
               SELECT 1 UNION ALL SELECT value + 1 FROM numbers WHERE value < 256
             )
-            INSERT INTO translations
-            SELECT tr.id || '-wide-' || numbers.value, tr.owner_type, tr.owner_id,
-                   tr.position + numbers.value, 'alternative ' || numbers.value,
-                   tr.unclear, tr.xml_lang, tr.kind, tr.version, tr.notes,
-                   'alternative ' || numbers.value, tr.attributes_json, tr.inline_markup_json
-            FROM translations tr CROSS JOIN numbers
-            WHERE tr.owner_type = 'sentence' AND tr.xml_lang = 'eng'
-            ORDER BY tr.position
-            LIMIT 256
+            INSERT INTO translation_data
+            SELECT tr.key + 100 + numbers.value, tr.hash, tr.level, tr.owner,
+                   tr.position + numbers.value, tr.unclear, tr.annotation,
+                   'alternative ' || numbers.value, NULL
+            FROM translation_data tr CROSS JOIN numbers
+            WHERE tr.text = 'A fictional translated line.'
             """
         )
 
@@ -608,7 +587,7 @@ def test_streaming_export_is_not_limited_to_five_mebibytes(settings: Settings) -
     large_translation = "a" * (5 * 1024 * 1024 + 1)
     with closing(sqlite3.connect(settings.database_path)) as connection, connection:
         connection.execute(
-            "UPDATE translations SET text = ? WHERE owner_type = 'sentence' AND xml_lang = 'eng'",
+            "UPDATE translation_data SET text = ? WHERE text = 'A fictional translated line.'",
             (large_translation,),
         )
 
@@ -746,7 +725,7 @@ def test_selecting_unclear_column_does_not_filter_clear_records(client: TestClie
     assert filtered.json()["items"][0]["unclear"] == 1
 
 
-def test_word_and_morpheme_translation_searches_start_from_indexed_candidates(
+def test_word_and_morpheme_translation_searches_match_their_own_level(
     client: TestClient,
 ) -> None:
     for level in ("word", "morpheme"):
@@ -767,40 +746,59 @@ def test_word_and_morpheme_translation_searches_start_from_indexed_candidates(
         assert response.status_code == 200
         assert response.json()["estimated_rows"] == 1
 
+
+@pytest.mark.parametrize("match", ["exact", "prefix", "contains"])
+@pytest.mark.parametrize("direction", ["formosan", "translation"])
+@pytest.mark.parametrize("q", ["l", "li", "lima", "five word"])
+def test_lookups_read_key_ranges_instead_of_whole_tables(
+    client: TestClient, q: str, direction: str, match: str
+) -> None:
+    """The work of a page must follow its size, not the size of the corpus."""
     store = cast(FastAPI, client.app).state.store
     assert isinstance(store, CorpusStore)
-    query = store.dataset_query(
-        SearchScope(
-            language_id="lang_amis",
-            q="ive",
-            direction="translation",
-            translation_language="eng",
-            match="contains",
-        ),
-        ("id", "form", "translations"),
-        record_level="word",
-        complete_fields=True,
-    )
-    assert query.prefix.startswith("WITH candidate_ids AS MATERIALIZED")
-    assert "FROM translations term" in query.prefix
-    assert "JOIN tier_scope ts" in query.prefix
-    assert "term.owner_id AS record_id" in query.prefix
-    assert "candidate.record_id" in query.source
-    assert "normalized" not in query.where
+    statements: list[str] = []
+    with store.connect() as connection:
+        connection.set_trace_callback(statements.append)
+    for route in ("dictionary", "concordance", "datasets/preview"):
+        parameters = {
+            "q": q,
+            "language_id": "lang_amis",
+            "direction": direction,
+            "match": match,
+            "corpus_id": "corpus_testcorpus",
+        }
+        assert client.get(release_path(client, route), params=parameters).status_code == 200
+    with store.connect() as connection:
+        connection.set_trace_callback(None)
+        # FTS5 reports its own internal reads as comments.
+        lookups = [statement for statement in statements if not statement.startswith("--")]
+        assert lookups
+        tables = {"s", "r", "h", "t", "w", "m", "tier", "found", "e", "p", "a", "f"}
+        for statement in lookups:
+            plan = [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}")]
+            scans = {step.split()[1] for step in plan if step.startswith("SCAN")}
+            virtual = {step.split()[1] for step in plan if "VIRTUAL TABLE" in step}
+            assert not (scans - virtual) & tables, plan
 
 
+@pytest.mark.parametrize("tier", ["TRANSL", "PHON"])
 def test_unclear_requirement_includes_translation_and_phonology_tiers(
-    settings: Settings,
+    settings: Settings, public_repo: Path, tmp_path: Path, tier: str
 ) -> None:
-    with closing(sqlite3.connect(settings.database_path)) as connection, connection:
-        connection.execute("UPDATE forms SET unclear = 0")
-        connection.execute("UPDATE phonology SET unclear = 0")
-        connection.execute("UPDATE translations SET unclear = 0")
-        connection.execute(
-            "UPDATE translations SET unclear = 1 WHERE owner_type = 'sentence' AND xml_lang = 'zho'"
-        )
-
-    with TestClient(create_app(settings)) as client:
+    source = public_repo / "Corpora/TestCorpus/XML/fixture.xml"
+    unclear = {
+        "TRANSL": ("虛構測試句", "虛構測試句<UNCLEAR/>"),
+        "PHON": ("toki rima</FORM>", "toki rima</FORM><PHON>toki<UNCLEAR/></PHON>"),
+    }[tier]
+    source.write_text(source.read_text().replace(" <UNCLEAR/>", "").replace(*unclear))
+    subprocess.run(["git", "-C", str(public_repo), "commit", "-qam", "unclear"], check=True)
+    release = build_release(public_repo, tmp_path / "unclear", include_prepared=False)
+    configured = replace(
+        settings,
+        manifest_path=release.output / "release-manifest.json",
+        database_path=release.output / "formosanbank.sqlite",
+    )
+    with TestClient(create_app(configured)) as client:
         response = client.get(
             release_path(client, "datasets/preview"),
             params=[

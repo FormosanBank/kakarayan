@@ -19,8 +19,8 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
+from api.layout import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS
 from publisher.profiling import StageProfile
-from publisher.tables import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS
 from publisher.verify_release import VerificationError, verify_release
 
 _DELIMITED_FIELD_LIMIT = 64 * 1024 * 1024
@@ -55,14 +55,14 @@ def _database_state(
         # embedded identity. Do not repeat the expensive integrity pass here.
         for table, columns in TABLE_COLUMNS.items():
             row = connection.execute(
-                f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY id LIMIT 1'
+                f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY key LIMIT 1'
             ).fetchone()
             if row is not None:
                 samples[table] = dict(row)
             rows = (
                 dict(row)
                 for row in connection.execute(
-                    f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY rowid'
+                    f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY key'
                 )
             )
             counts[table], digests[table], _, _ = _scan(
@@ -74,7 +74,7 @@ def _database_state(
         )
         hierarchical_counts = dict(counts)
         hierarchical_counts["texts"] = int(
-            connection.execute("SELECT COUNT(DISTINCT parent_id) FROM sentences").fetchone()[0]
+            connection.execute("SELECT COUNT(DISTINCT text_key) FROM sentence_data").fetchone()[0]
         )
         for table in ("forms", "phonology", "translations", "audio"):
             hierarchical_counts[table] = int(

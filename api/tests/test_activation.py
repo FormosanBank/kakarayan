@@ -62,7 +62,7 @@ def test_previous_immutable_release_can_be_reactivated(
             cors_origins=(),
         )
     )
-    with CorpusStore(second_state, query_step_limit=200_000) as running_store:
+    with CorpusStore(second_state, settings) as running_store:
         prepare_release(str(release.output / "release-manifest.json"), root)
         configured = type(settings)(
             manifest_path=active,

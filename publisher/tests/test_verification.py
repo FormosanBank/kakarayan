@@ -51,9 +51,9 @@ def test_database_verification_rejects_an_old_search_schema(
     release = build_release(public_repo, tmp_path / "release", include_prepared=False)
     database = release.output / "formosanbank.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("DROP TABLE reverse_dictionary_terms")
+        connection.execute("DROP TABLE headword_glosses")
 
-    with pytest.raises(VerificationError, match="reverse_dictionary_terms"):
+    with pytest.raises(VerificationError, match="headword_glosses"):
         _verify_database(
             database, json.loads((release.output / "release-manifest.json").read_text())
         )

@@ -18,27 +18,34 @@ _SUPPORTED_SCHEMA_VERSION = "1.0.0"
 REQUIRED_DATABASE_TABLES = frozenset(
     {
         "texts",
-        "sentences",
-        "words",
-        "morphemes",
-        "forms",
-        "phonology",
-        "translations",
-        "audio",
-        "tokens",
-        "publication_metadata",
-        "tier_scope",
-        "dictionary_terms",
-        "dictionary_entries",
-        "formosan_sentence_terms",
-        "translation_sentence_terms",
-        "reverse_dictionary_terms",
-        "formosan_vocabulary",
-        "formosan_vocabulary_fts",
-        "translation_vocabulary",
-        "translation_vocabulary_fts",
+        "sentence_data",
+        "word_data",
+        "morpheme_data",
+        "form_data",
+        "phonology_data",
+        "translation_data",
+        "audio_data",
+        "token_data",
+        "annotations",
+        "languages",
+        "scopes",
+        "headwords",
+        "headword_forms",
+        "headword_sentences",
+        "headword_glosses",
+        "headword_definitions",
+        "headword_pronunciations",
+        "search_languages",
+        "headword_search",
+        "formosan_search",
+        "formosan_grams",
+        "translation_search",
+        "translation_grams",
+        "gloss_search",
+        "gloss_grams",
         "summary_cache",
         "translation_language_cache",
+        "publication_metadata",
     }
 )
 
@@ -69,6 +76,9 @@ def readonly_connection(
     )
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA query_only=ON")
+    # The read model has the indexes its queries need and no planner statistics. Without
+    # this, SQLite may build a temporary index instead of reading a key range.
+    connection.execute("PRAGMA automatic_index=OFF")
     if cache_mib is not None:
         connection.execute(f"PRAGMA cache_size=-{cache_mib * 1024}")
     if mmap_mib is not None:

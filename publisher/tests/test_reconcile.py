@@ -8,6 +8,7 @@ import zipfile
 from contextlib import closing
 from typing import cast
 
+from api.layout import TABLE_COLUMNS
 from publisher.build import build_release
 from publisher.reconcile import (
     _database_state,
@@ -16,7 +17,7 @@ from publisher.reconcile import (
     _scan,
     reconcile_release,
 )
-from publisher.tables import TABLE_COLUMNS, delimited_cell
+from publisher.tables import delimited_cell
 
 
 def test_fixture_reconciles_across_primary_representations(
@@ -87,13 +88,8 @@ def test_hierarchical_text_count_excludes_texts_without_sentences(
 ) -> None:
     release = build_release(public_repo, tmp_path / "release", include_prepared=False)
     database = release.output / "formosanbank.sqlite"
-    text_columns = TABLE_COLUMNS["texts"]
-    retained_columns = ", ".join(f'"{column}"' for column in text_columns[1:])
     with closing(sqlite3.connect(database)) as connection:
-        connection.execute(
-            f"INSERT INTO texts SELECT ?, {retained_columns} FROM texts LIMIT 1",
-            ("text_without_sentences",),
-        )
+        connection.execute("INSERT INTO texts (key, id) VALUES (100, 'text_without_sentences')")
         connection.commit()
 
     counts, _, _, hierarchical_counts, _, _ = _database_state(database)

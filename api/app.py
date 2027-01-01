@@ -42,16 +42,11 @@ from api.limits import (
     SUMMARY_MAX_ROWS,
 )
 from api.lookup import SearchDirection, SearchScope, TierRequirement
+from api.pool import QueryBudget, QueryWorkload, use_query_budget
 from api.release import ReleaseError, load_release
 from api.search import MatchMode
 from api.security import PerIpRateLimiter, RateDecision, RatePolicy
-from api.store import (
-    CorpusStore,
-    FrequencySort,
-    QueryBudget,
-    QueryWorkload,
-    use_query_budget,
-)
+from api.store import CorpusStore, FrequencySort
 from api.streaming import StreamProgress, controlled_chunks
 from api.telemetry import RequestTelemetry
 
@@ -126,16 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         started = time.perf_counter()
         try:
             state = await asyncio.to_thread(load_release, configured)
-            app.state.store = CorpusStore(
-                state,
-                configured.query_step_limit,
-                configured.query_concurrency,
-                configured.query_queue_wait_seconds,
-                configured.query_timeout_seconds,
-                analytical_query_concurrency=configured.analytical_query_concurrency,
-                sqlite_cache_mib=configured.sqlite_cache_mib,
-                sqlite_mmap_mib=configured.sqlite_mmap_mib,
-            )
+            app.state.store = CorpusStore(state, configured)
             _record(
                 "startup",
                 status="ready",

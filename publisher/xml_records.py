@@ -355,6 +355,27 @@ def _append_owner(
     return owner_id
 
 
+def _language(root: etree._Element, repo: Path) -> tuple[str, str, str | None, str]:
+    """Return a TEXT root's XML language, dialect, display language, and language ID."""
+    xml_lang = root.get(XML_LANG, "").strip().casefold()
+    dialect = root.get("dialect", "").strip()
+    language = resolve_language(repo.resolve(), xml_lang, dialect)
+    language_id = dimension_id("lang", language or f"unknown-{xml_lang or 'missing'}")
+    return xml_lang, dialect, language, language_id
+
+
+def text_language(path: Path, repo: Path) -> str:
+    """Read only the TEXT start tag. ``project_xml`` validates the complete file later."""
+    try:
+        for _event, root in etree.iterparse(
+            path, events=("start",), resolve_entities=False, no_network=True, load_dtd=False
+        ):
+            return _language(root, repo)[3]
+    except (OSError, etree.XMLSyntaxError) as exc:
+        raise SourceError(f"Cannot parse {path}: {exc}") from exc
+    raise SourceError(f"{path} has no root element")
+
+
 def project_xml(path: Path, repo: Path, audio_sources: AudioSources | None = None) -> Projection:
     """Project one canonical XML file while retaining its stable source locator."""
     source_path = path.resolve().relative_to(repo.resolve()).as_posix()
@@ -366,9 +387,7 @@ def project_xml(path: Path, repo: Path, audio_sources: AudioSources | None = Non
     source_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     projection = Projection(source_path=source_path, source_sha256=source_sha256)
 
-    xml_lang = root.get(XML_LANG, "").strip().casefold()
-    dialect = root.get("dialect", "").strip()
-    language = resolve_language(repo.resolve(), xml_lang, dialect)
+    xml_lang, dialect, language, language_id = _language(root, repo)
     text_id = record_id(
         "text",
         corpus=corpus,
@@ -380,7 +399,7 @@ def project_xml(path: Path, repo: Path, audio_sources: AudioSources | None = Non
         {
             "id": text_id,
             "corpus_id": dimension_id("corpus", corpus),
-            "language_id": dimension_id("lang", language or f"unknown-{xml_lang or 'missing'}"),
+            "language_id": language_id,
             "language": language or "",
             "xml_lang": xml_lang,
             "dialect": dialect,
@@ -399,31 +418,27 @@ def project_xml(path: Path, repo: Path, audio_sources: AudioSources | None = Non
     if language is None:
         projection.warnings.append(f"Unresolved language code {xml_lang!r}")
 
-    top_audio_position = 0
-    sentence_position = 0
-    for child in root:
-        if child.tag == "AUDIO":
-            table, row = _tier_row(
-                child,
-                owner_type="text",
-                owner_id=text_id,
-                corpus=corpus,
-                source_path=source_path,
-                ordinal=top_audio_position,
-            )
-            projection.rows[table].append(row)
-            top_audio_position += 1
-        elif child.tag == "S":
-            _append_owner(
-                projection,
-                child,
-                kind="sentence",
-                parent_id=text_id,
-                corpus=corpus,
-                source_path=source_path,
-                position=sentence_position,
-            )
-            sentence_position += 1
+    # Text audio comes before every sentence, as it does in the read model.
+    for position, child in enumerate(root.iterchildren("AUDIO")):
+        table, row = _tier_row(
+            child,
+            owner_type="text",
+            owner_id=text_id,
+            corpus=corpus,
+            source_path=source_path,
+            ordinal=position,
+        )
+        projection.rows[table].append(row)
+    for position, child in enumerate(root.iterchildren("S")):
+        _append_owner(
+            projection,
+            child,
+            kind="sentence",
+            parent_id=text_id,
+            corpus=corpus,
+            source_path=source_path,
+            position=position,
+        )
     if audio_sources is not None:
         for row in projection.rows["audio"]:
             row["playback_urls"] = json.dumps(

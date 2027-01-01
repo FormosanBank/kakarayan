@@ -51,16 +51,10 @@ def _release_store(release: Path) -> Iterator[CorpusStore]:
             database_path=generation / "formosanbank.sqlite",
             expected_sha256=None,
             cors_origins=(),
-        )
-        store = CorpusStore(
-            load_release(settings),
-            settings.query_step_limit,
             query_concurrency=1,
         )
-        try:
+        with CorpusStore(load_release(settings), settings) as store:
             yield store
-        finally:
-            store.close()
 
 
 def _recipe_streams(store: CorpusStore, recipe: dict[str, Any]) -> list[DatasetStream]:

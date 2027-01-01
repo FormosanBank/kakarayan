@@ -1,17 +1,17 @@
-"""Bounded, batched record expansion. Full records remain available in source XML."""
+"""Bounded record expansion. Full records remain available in source XML."""
 
 import json
 import sqlite3
-from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from api.errors import ApiError
+from api.layout import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS, child_range
 
 DETAIL_MAX_ROWS = 2500
 DETAIL_MAX_BYTES = 2 * 1024 * 1024
 _FIELD_CHARS = 65_536
-_TABLES = {"tokens", "words", "morphemes", "forms", "translations", "phonology", "audio"}
+_TIERS = ("forms", "phonology", "translations", "audio")
 
 
 @dataclass
@@ -21,7 +21,6 @@ class DetailBudget:
     # duplicated JSON space, plus structural keys and the containing record.
     bytes: int = DETAIL_MAX_BYTES // 4
     truncated: bool = False
-    columns: dict[str, str] = field(default_factory=dict)
 
     def take(self, row: sqlite3.Row) -> dict[str, Any] | None:
         item = dict(row)
@@ -38,34 +37,30 @@ class DetailBudget:
         return item
 
 
+def _columns(view: str) -> str:
+    """Select a view's published columns, capping text before Python allocates it."""
+    return ", ".join(
+        f'r."{column}"'
+        if column in INTEGER_COLUMNS | REAL_COLUMNS
+        else f'substr(r."{column}", 1, {_FIELD_CHARS + 1}) AS "{column}"'
+        for column in TABLE_COLUMNS[view]
+    )
+
+
 def _rows(
-    connection: sqlite3.Connection,
-    table: str,
-    where: str,
-    parameters: tuple,
-    order: str,
-    budget: DetailBudget,
+    connection: sqlite3.Connection, view: str, key: int, budget: DetailBudget, where: str = "1"
 ) -> list[dict[str, Any]]:
-    if table not in _TABLES:
-        raise ValueError("Unsupported record table")
-    # Cap cells in SQLite before allocating Python strings. Table and column names
-    # come from this fixed allowlist and the already validated read-model schema.
-    if table not in budget.columns:
-        budget.columns[table] = ", ".join(
-            f'substr(r."{row[1]}",1,{_FIELD_CHARS + 1}) AS "{row[1]}"'
-            if row[2].upper() == "TEXT"
-            else f'r."{row[1]}"'
-            for row in connection.execute(f'PRAGMA table_info("{table}")')
-        )
+    """Read the rows of one sentence or text, in document order."""
     result = []
     for row in connection.execute(
-        f'SELECT {budget.columns[table]} FROM "{table}" r WHERE {where} ORDER BY {order} LIMIT ?',
-        (*parameters, budget.rows + 1),
+        f"SELECT {_columns(view)} FROM {view} r WHERE r.key BETWEEN ? AND ? AND {where} "
+        "ORDER BY r.key LIMIT ?",
+        (*child_range(key), budget.rows + 1),
     ):
         item = budget.take(row)
         if item is None:
             break
-        if table == "audio":
+        if view == "audio":
             try:
                 item["playback_urls"] = json.loads(item["playback_urls"])
             except json.JSONDecodeError:
@@ -76,106 +71,93 @@ def _rows(
     return result
 
 
-def tiers(
-    connection: sqlite3.Connection, owners: list[tuple[str, str]], budget: DetailBudget
-) -> dict:
-    wanted = json.dumps(owners)
-    return {
-        table: _rows(
-            connection,
-            table,
-            "(r.owner_type,r.owner_id) IN (SELECT json_extract(value,'$[0]'), "
-            "json_extract(value,'$[1]') FROM json_each(?))",
-            (wanted,),
-            "CASE r.owner_type WHEN 'sentence' THEN 0 WHEN 'word' THEN 1 ELSE 2 END, "
-            "r.position, r.id",
-            budget,
-        )
-        for table in ("forms", "phonology", "translations", "audio")
-    }
-
-
-def text_detail(connection: sqlite3.Connection, text_id: str) -> dict:
-    row = connection.execute("SELECT * FROM texts WHERE id = ?", (text_id,)).fetchone()
-    if row is None:
-        raise ApiError(404, "text_not_found", "Text not found")
-    budget = DetailBudget()
+def _record(
+    connection: sqlite3.Connection, view: str, key: int, budget: DetailBudget
+) -> dict[str, Any]:
+    row = connection.execute(
+        f"SELECT {_columns(view)} FROM {view} r WHERE r.key = ?", (key,)
+    ).fetchone()
     record = budget.take(row)
     if record is None:
         raise ApiError(422, "record_too_large", "Use the published XML for this record")
-    record["tiers"] = tiers(connection, [("text", text_id)], budget)
-    record["sentence_count"] = connection.execute(
-        "SELECT COUNT(*) FROM sentences WHERE parent_id=?", (text_id,)
-    ).fetchone()[0]
+    return record
+
+
+def text_detail(connection: sqlite3.Connection, text_id: str) -> dict[str, Any]:
+    found = connection.execute(
+        "SELECT key, last_key FROM texts WHERE id = ?", (text_id,)
+    ).fetchone()
+    if found is None:
+        raise ApiError(404, "text_not_found", "Text not found")
+    key = found["key"]
+    budget = DetailBudget()
+    record = _record(connection, "texts", key, budget)
+    record["tiers"] = {view: _rows(connection, view, key, budget) for view in _TIERS}
+    record["sentence_count"] = found["last_key"] - key
     record["detail_truncated"] = budget.truncated
     return record
 
 
-def sentence_detail(connection: sqlite3.Connection, sentence_id: str) -> dict:
-    row = connection.execute(
-        "SELECT s.*, t.corpus_id,t.language_id,t.language,t.xml_lang,t.dialect,"
-        "t.source_path,t.citation,t.copyright,t.id AS text_id "
-        "FROM sentences s JOIN texts t ON t.id=s.parent_id WHERE s.id=?",
-        (sentence_id,),
+def _sentence_key(connection: sqlite3.Connection, sentence_id: str) -> int:
+    kind, _, digest = sentence_id.partition("_")
+    try:
+        identity = bytes.fromhex(digest) if kind == "sentence" else b""
+    except ValueError:
+        identity = b""
+    found = connection.execute(
+        "SELECT key FROM sentence_data WHERE hash = ?", (identity,)
     ).fetchone()
-    if row is None:
+    if found is None:
         raise ApiError(404, "sentence_not_found", "Sentence not found")
+    return int(found["key"])
+
+
+def sentence_detail(connection: sqlite3.Connection, sentence_id: str) -> dict[str, Any]:
+    key = _sentence_key(connection, sentence_id)
     budget = DetailBudget()
-    record = budget.take(row)
-    if record is None:
-        raise ApiError(422, "record_too_large", "Use the published XML for this record")
-    expanded = tiers(connection, [("sentence", sentence_id)], budget)
-    tokens = _rows(
-        connection, "tokens", "r.sentence_id=?", (sentence_id,), "r.position,r.id", budget
-    )
-    words = _rows(connection, "words", "r.parent_id=?", (sentence_id,), "r.position,r.id", budget)
-    word_ids = json.dumps([word["id"] for word in words])
-    morphemes = _rows(
-        connection,
-        "morphemes",
-        "r.parent_id IN (SELECT value FROM json_each(?))",
-        (word_ids,),
-        "r.parent_id,r.position,r.id",
-        budget,
-    )
-    by_word: dict[str, list] = defaultdict(list)
-    for item in morphemes:
-        by_word[item["parent_id"]].append(item)
+    record = _record(connection, "sentences", key, budget)
+    text = connection.execute(
+        "SELECT t.id AS text_id, t.corpus_id, t.language_id, t.language, t.xml_lang, "
+        "t.dialect, t.source_path, t.citation, t.copyright "
+        "FROM sentence_data s JOIN texts t ON t.key = s.text_key WHERE s.key = ?",
+        (key,),
+    ).fetchone()
+    # A very large record keeps the sentence's own tiers, then its tokens and words.
+    tiers = {
+        view: _rows(connection, view, key, budget, "r.owner_type = 'sentence'") for view in _TIERS
+    }
+    tokens = _rows(connection, "tokens", key, budget)
+    words = _rows(connection, "words", key, budget)
+    by_id = {word["id"]: word for word in words}
     for word in words:
-        word["morphemes"] = by_word[word["id"]]
-    owners = [
-        (kind, item["id"])
-        for word in words
-        for kind, item in [("word", word), *(("morpheme", m) for m in word["morphemes"])]
-    ]
-    owner_order = {owner: position for position, owner in enumerate(owners)}
-    for table, items in tiers(connection, owners, budget).items():
-        expanded[table].extend(
+        word["morphemes"] = []
+    for morpheme in _rows(connection, "morphemes", key, budget):
+        if morpheme["parent_id"] in by_id:
+            by_id[morpheme["parent_id"]]["morphemes"].append(morpheme)
+    forms, translations = list(tiers["forms"]), list(tiers["translations"])
+    # Each word's tiers come before its morphemes' tiers.
+    owners = [owner["id"] for word in words for owner in (word, *word["morphemes"])]
+    order = {identifier: position for position, identifier in enumerate(owners)}
+    for view, rows in tiers.items():
+        nested = _rows(connection, view, key, budget, "r.owner_type <> 'sentence'")
+        rows.extend(
             sorted(
-                items,
-                key=lambda item: (
-                    owner_order[(item["owner_type"], item["owner_id"])],
-                    item["position"],
-                    item["id"],
-                ),
+                (row for row in nested if row["owner_id"] in order),
+                key=lambda row: (order[row["owner_id"]], row["position"]),
             )
         )
-    sentence_forms = [item for item in expanded["forms"] if item["owner_type"] == "sentence"]
     return {
         **record,
-        "standard": next(
-            (item["text"] for item in sentence_forms if item["kind"] == "standard"), ""
-        ),
-        "original": next(
-            (item["text"] for item in sentence_forms if item["kind"] == "original"), ""
-        ),
-        "translations": [
-            item for item in expanded["translations"] if item["owner_type"] == "sentence"
-        ],
-        "tier_translations": expanded["translations"],
-        "forms": expanded["forms"],
-        "phonology": expanded["phonology"],
-        "audio": expanded["audio"],
+        **dict(text),
+        **{
+            kind: next((form["text"] for form in forms if form["kind"] == kind), "")
+            for kind in ("standard", "original")
+        },
+        "translations": translations,
+        "tier_translations": tiers["translations"],
+        "forms": tiers["forms"],
+        "phonology": tiers["phonology"],
+        "audio": tiers["audio"],
         "tokens": tokens,
         "words": words,
         "detail_truncated": budget.truncated,

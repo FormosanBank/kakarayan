@@ -10,6 +10,28 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from api.errors import ApiError
+from api.layout import (
+    ALTERNATE,
+    ANY_FORM,
+    AUDIO,
+    CHILD_BITS,
+    CHILD_MASK,
+    ORIGINAL,
+    PHONOLOGY,
+    STANDARD,
+    TRANSLATION,
+    UNCLEAR,
+    child_range,
+)
+from api.lookup import (
+    Match,
+    ScopeCatalog,
+    SearchScope,
+    children,
+    holds_needle,
+    sentence_filters,
+    sentence_matches,
+)
 
 RecordLevel = Literal["sentence", "word", "morpheme"]
 RECORD_LEVELS: tuple[RecordLevel, ...] = ("sentence", "word", "morpheme")
@@ -119,13 +141,30 @@ DATASET_FIELDS_BY_LEVEL: dict[RecordLevel, tuple[DatasetField, ...]] = {
 
 @dataclass(frozen=True)
 class DatasetQuery:
-    prefix: str
+    """Selected records: a FROM and WHERE clause over ``s``, ``t``, and the level's owner."""
+
     source: str
-    where: str
     order: str
     parameters: tuple[object, ...]
     fields: tuple[DatasetField, ...]
     record_level: RecordLevel
+
+
+@dataclass(frozen=True)
+class _Level:
+    """How one XML level is stored: its table alias, tier level, and ordinal in a sentence."""
+
+    alias: str
+    table: str
+    number: int
+    ordinal: str
+
+
+_LEVELS: dict[RecordLevel, _Level] = {
+    "sentence": _Level("s", "sentence_data", 1, "0"),
+    "word": _Level("w", "word_data", 2, f"(w.key & {CHILD_MASK})"),
+    "morpheme": _Level("m", "morpheme_data", 3, f"(m.key & {CHILD_MASK})"),
+}
 
 
 @dataclass(frozen=True)
@@ -160,54 +199,109 @@ def default_dataset_fields(level: RecordLevel) -> tuple[DatasetField, ...]:
     return (*ancestry, "form", "translations", "language_id", "corpus_id", "dialect", "source_path")
 
 
-def allowed_dataset_fields(level: RecordLevel) -> tuple[DatasetField, ...]:
-    return DATASET_FIELDS_BY_LEVEL[level]
+def dataset_query(
+    scope: SearchScope,
+    catalog: ScopeCatalog,
+    fields: Sequence[DatasetField],
+    record_level: RecordLevel,
+    complete_fields: bool,
+) -> DatasetQuery:
+    """Validate the fields and select one level's records in result order."""
+    supported = DATASET_FIELDS_BY_LEVEL[record_level]
+    if not fields or any(field not in supported for field in fields):
+        raise ApiError(422, "invalid_parameter", f"Choose supported {record_level} dataset fields")
+    if len(fields) != len(set(fields)):
+        raise ApiError(422, "invalid_parameter", "Choose each dataset field once")
+    level = _LEVELS[record_level]
+    selection = catalog.select(scope.language_id, scope.corpus_id, scope.dialect)
+    conditions = sentence_filters(selection, scope.requirements)
+    parameters: tuple[object, ...]
+    if scope.q is not None:
+        match = Match.parse(scope.q, scope.match, scope.direction, scope.translation_language)
+        found, parameters = sentence_matches(match, selection, catalog)
+        source = f"({found}) found CROSS JOIN sentence_data s ON s.key = found.key"
+        order = "found.key"
+        if record_level != "sentence":
+            source += f" CROSS JOIN {level.table} {level.alias} ON {children(level.alias, 's.key')}"
+            order += f", {level.alias}.key"
+            table = "form_data" if scope.direction == "formosan" else "translation_data"
+            condition = holds_needle("COALESCE(tier.normalized, tier.text)")
+            parameters += (match.needle,)
+            if match.translation_language:
+                condition += " AND a.xml_lang = ?"
+                parameters += (match.translation_language,)
+            conditions.append(f"EXISTS (SELECT 1 {_owned(table, level)} AND {condition})")
+    else:
+        first, last = selection.first, selection.last
+        if record_level == "sentence":
+            source = "sentence_data s"
+        else:
+            source = (
+                f"{level.table} {level.alias} CROSS JOIN sentence_data s "
+                f"ON s.key = {level.alias}.key >> {CHILD_BITS}"
+            )
+            first, last = child_range(first)[0], child_range(last)[1]
+        order = f"{level.alias}.key"
+        conditions.insert(0, f"{level.alias}.key BETWEEN ? AND ?")
+        parameters = (first, last)
+    if complete_fields:
+        conditions.extend(_completeness(level, fields))
+    return DatasetQuery(
+        source=f"{source} CROSS JOIN texts t ON t.key = s.text_key"
+        + (f" WHERE {' AND '.join(conditions)}" if conditions else ""),
+        order=order,
+        parameters=parameters,
+        fields=tuple(fields),
+        record_level=record_level,
+    )
 
 
-def dataset_owner(level: RecordLevel) -> tuple[str, str]:
-    return {
-        "sentence": ("sentence", "s"),
-        "word": ("word", "w"),
-        "morpheme": ("morpheme", "m"),
-    }[level]
+def _owned(table: str, level: _Level, *, kind: str | None = None) -> str:
+    """Return FROM and WHERE for the tier rows that one selected record owns."""
+    kind_clause = f" AND a.kind = '{kind}'" if kind else ""
+    return (
+        f"FROM {table} tier CROSS JOIN annotations a ON a.key = tier.annotation "
+        f"WHERE {children('tier', 's.key')} AND tier.level = {level.number} "
+        f"AND tier.owner = {level.ordinal}{kind_clause}"
+    )
 
 
-def _tier_text(table: str, owner_type: str, owner_alias: str, *, kind: str | None = None) -> str:
-    kind_clause = f" AND tier.kind = '{kind}'" if kind else ""
-    return f"""COALESCE((
-        SELECT tier.text FROM {table} tier
-        WHERE tier.owner_type = '{owner_type}' AND tier.owner_id = {owner_alias}.id{kind_clause}
-        ORDER BY tier.position LIMIT 1
-    ), '')"""
+def _joined(rows: str, separator: str) -> str:
+    return f"COALESCE((SELECT group_concat(value, '{separator}') FROM ({rows})), '')"
 
 
-def _tier_values(
-    table: str,
-    owner_type: str,
-    owner_alias: str,
-    value: str,
-    *,
-    kind: str | None = None,
-) -> str:
-    kind_clause = f" AND tier.kind = '{kind}'" if kind else ""
-    return f"""COALESCE((SELECT group_concat(value, ' | ') FROM (
-        SELECT {value} AS value FROM {table} tier
-        WHERE tier.owner_type = '{owner_type}' AND tier.owner_id = {owner_alias}.id{kind_clause}
-        ORDER BY tier.position
-    )), '')"""
+_SENTENCE_ID = "'sentence_' || lower(hex(s.hash))"
+_WORD_ID = "'word_' || lower(hex(w.hash))"
+# A morpheme row does not join its word, so it looks the word up by key.
+_MORPHEME_WORD_ID = (
+    "(SELECT 'word_' || lower(hex(w.hash)) FROM word_data w "
+    f"WHERE w.key = m.key & ~{CHILD_MASK} | m.word)"
+)
 
 
-def dataset_expression(level: RecordLevel, field: DatasetField) -> str:
+def dataset_expression(record_level: RecordLevel, field: DatasetField) -> str:
     """Return one level-aware SQLite projection expression."""
-    owner_type, alias = dataset_owner(level)
+    level = _LEVELS[record_level]
+    alias = level.alias
+    identifiers = {
+        "sentence": (_SENTENCE_ID, "t.id", "", "s.key - s.text_key - 1"),
+        "word": (_WORD_ID, _SENTENCE_ID, _WORD_ID, f"w.key & {CHILD_MASK}"),
+        "morpheme": (
+            "'morpheme_' || lower(hex(m.hash))",
+            _MORPHEME_WORD_ID,
+            _MORPHEME_WORD_ID,
+            "m.position",
+        ),
+    }[record_level]
+    own, parent, word, position = identifiers
     simple = {
-        "id": f"{alias}.id",
+        "id": own,
         "xml_id": f"{alias}.xml_id",
-        "parent_id": f"{alias}.parent_id",
-        "text_id": "s.parent_id",
-        "sentence_id": "s.id",
-        "word_id": "w.id",
-        "position": f"{alias}.position",
+        "parent_id": parent,
+        "text_id": "t.id",
+        "sentence_id": _SENTENCE_ID,
+        "word_id": word,
+        "position": position,
         "class": f"{alias}.class",
         "sclass": f"{alias}.sclass",
         "source": "s.source",
@@ -216,38 +310,31 @@ def dataset_expression(level: RecordLevel, field: DatasetField) -> str:
         "corpus_id": "t.corpus_id",
         "dialect": "t.dialect",
         "source_path": "t.source_path",
+        "unclear": f"({alias}.tiers & {UNCLEAR}) <> 0",
     }
     if field in simple:
         return f"{simple[field]} AS {field}"
     if field == "form":
-        value = f"""COALESCE((
-            SELECT f.text FROM forms f
-            WHERE f.owner_type = '{owner_type}' AND f.owner_id = {alias}.id
-            ORDER BY CASE f.kind WHEN 'standard' THEN 0 WHEN 'original' THEN 1
-                     WHEN 'alternate' THEN 2 ELSE 3 END, f.position LIMIT 1
-        ), '')"""
+        value = f"""COALESCE((SELECT tier.text {_owned("form_data", level)}
+            ORDER BY CASE a.kind WHEN 'standard' THEN 0 WHEN 'original' THEN 1
+                     WHEN 'alternate' THEN 2 ELSE 3 END, tier.key LIMIT 1), '')"""
     elif field in {"standard", "original"}:
-        value = _tier_text("forms", owner_type, alias, kind=field)
+        value = (
+            f"COALESCE((SELECT tier.text {_owned('form_data', level, kind=field)} "
+            "ORDER BY tier.key LIMIT 1), '')"
+        )
     elif field == "alternate_forms":
-        value = _tier_values("forms", owner_type, alias, "tier.text", kind="alternate")
-    elif field == "translations":
-        raise KeyError("translations must be expanded for the selected rows")
-    elif field == "tokens":
-        value = """COALESCE((SELECT group_concat(surface, ' ') FROM (
-            SELECT tok.surface FROM tokens tok
-            WHERE tok.sentence_id = s.id ORDER BY tok.position
-        )), '')"""
+        owned = _owned("form_data", level, kind="alternate")
+        value = _joined(f"SELECT tier.text AS value {owned} ORDER BY tier.key", " | ")
     elif field == "phonology":
-        value = _tier_values("phonology", owner_type, alias, "tier.text")
-    elif field == "unclear":
-        value = f"""CASE WHEN
-            EXISTS (SELECT 1 FROM forms f WHERE f.owner_type = '{owner_type}'
-                    AND f.owner_id = {alias}.id AND f.unclear > 0)
-            OR EXISTS (SELECT 1 FROM phonology p WHERE p.owner_type = '{owner_type}'
-                       AND p.owner_id = {alias}.id AND p.unclear > 0)
-            OR EXISTS (SELECT 1 FROM translations tr WHERE tr.owner_type = '{owner_type}'
-                       AND tr.owner_id = {alias}.id AND tr.unclear > 0)
-            THEN 1 ELSE 0 END"""
+        owned = _owned("phonology_data", level)
+        value = _joined(f"SELECT tier.text AS value {owned} ORDER BY tier.key", " | ")
+    elif field == "tokens":
+        value = _joined(
+            "SELECT token.surface AS value FROM token_data token "
+            f"WHERE {children('token', 's.key')} ORDER BY token.key",
+            " ",
+        )
     elif field == "audio":
         value = f"""COALESCE((SELECT '[' || group_concat(value, ',') || ']' FROM (
             SELECT json_object(
@@ -255,25 +342,24 @@ def dataset_expression(level: RecordLevel, field: DatasetField) -> str:
               'start', a.start, 'end', a.end,
               'source', a.source, 'availability_status', a.availability_status
             ) AS value
-            FROM audio a
-            WHERE a.owner_type = '{owner_type}' AND a.owner_id = {alias}.id
-            ORDER BY a.position
+            FROM audio_data a
+            WHERE {children("a", "s.key")} AND a.level = {level.number}
+              AND a.owner = {level.ordinal}
+            ORDER BY a.key
         )), '[]')"""
     else:
         raise KeyError(field)
     return f"{value} AS {field}"
 
 
-def translation_values_expression(level: RecordLevel) -> str:
+def translation_values_expression(record_level: RecordLevel) -> str:
     """Return ordered owner-level TRANSL values for streaming wide-column expansion."""
-    owner_type, alias = dataset_owner(level)
     return f"""COALESCE((
         SELECT json_group_array(json_object('xml_lang', ordered.xml_lang, 'text', ordered.text))
         FROM (
-            SELECT COALESCE(NULLIF(tier.xml_lang, ''), 'und') AS xml_lang, tier.text
-            FROM translations tier
-            WHERE tier.owner_type = '{owner_type}' AND tier.owner_id = {alias}.id
-            ORDER BY tier.position, tier.id
+            SELECT COALESCE(NULLIF(a.xml_lang, ''), 'und') AS xml_lang, tier.text
+            {_owned("translation_data", _LEVELS[record_level])}
+            ORDER BY tier.key
         ) ordered
     ), '[]') AS __translations"""
 
@@ -284,32 +370,24 @@ def discover_translation_columns(
     max_rows: int,
 ) -> tuple[str, ...]:
     """Discover TRANSL columns in the exact ordered row window being returned."""
-    owner_type, owner_alias = dataset_owner(query.record_level)
-    with_clause = f"{query.prefix}," if query.prefix else "WITH"
+    level = _LEVELS[query.record_level]
     rows = connection.execute(
         f"""
-        {with_clause} selected_owners AS MATERIALIZED (
-          SELECT {owner_alias}.id AS owner_id
-          FROM {query.source}
-          WHERE {query.where}
-          ORDER BY {query.order}
-          LIMIT ?
-        ), ranked AS (
-          SELECT COALESCE(NULLIF(tr.xml_lang, ''), 'und') AS xml_lang,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY tr.owner_id, COALESCE(NULLIF(tr.xml_lang, ''), 'und')
-                   ORDER BY tr.position, tr.id
-                 ) AS occurrence
-          FROM translations tr
-          JOIN selected_owners selected ON selected.owner_id = tr.owner_id
-          WHERE tr.owner_type = ?
+        WITH selected AS MATERIALIZED (
+          SELECT s.key AS sentence, {level.ordinal} AS owner
+          FROM {query.source} ORDER BY {query.order} LIMIT ?
+        ), counted AS (
+          SELECT COALESCE(NULLIF(a.xml_lang, ''), 'und') AS xml_lang, COUNT(*) AS occurrences
+          FROM selected
+          CROSS JOIN translation_data tier ON {children("tier", "selected.sentence")}
+          CROSS JOIN annotations a ON a.key = tier.annotation
+          WHERE tier.level = {level.number} AND tier.owner = selected.owner
+          GROUP BY selected.sentence, selected.owner, 1
         )
-        SELECT xml_lang, MAX(occurrence) AS occurrences
-        FROM ranked
-        GROUP BY xml_lang
-        ORDER BY xml_lang
+        SELECT xml_lang, MAX(occurrences) AS occurrences
+        FROM counted GROUP BY xml_lang ORDER BY xml_lang
         """,
-        (*query.parameters, max_rows, owner_type),
+        (*query.parameters, max_rows),
     ).fetchall()
     columns: list[str] = []
     for row in rows:
@@ -351,44 +429,32 @@ def build_dataset_projection(
     )
 
 
-def dataset_completeness_clauses(level: RecordLevel, fields: Sequence[DatasetField]) -> list[str]:
-    """Require optional selected fields to contain owner-level evidence."""
-    owner_type, alias = dataset_owner(level)
+_COMPLETE_TIERS: dict[str, int] = {
+    "standard": STANDARD,
+    "original": ORIGINAL,
+    "alternate_forms": ALTERNATE,
+    "translations": TRANSLATION,
+    "phonology": PHONOLOGY,
+    "audio": AUDIO,
+}
+
+
+def _completeness(level: _Level, fields: Sequence[DatasetField]) -> list[str]:
+    """Require the record itself to own every optional tier or attribute selected."""
+    required = 0
     clauses: list[str] = []
     for field in fields:
+        required |= _COMPLETE_TIERS.get(field, 0)
         if field == "form":
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM forms f WHERE f.owner_type = '{owner_type}' "
-                f"AND f.owner_id = {alias}.id)"
-            )
-        elif field in {"standard", "original"}:
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM forms f WHERE f.owner_type = '{owner_type}' "
-                f"AND f.owner_id = {alias}.id AND f.kind = '{field}')"
-            )
-        elif field == "alternate_forms":
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM forms f WHERE f.owner_type = '{owner_type}' "
-                f"AND f.owner_id = {alias}.id AND f.kind = 'alternate')"
-            )
-        elif field == "translations":
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM translations tr WHERE tr.owner_type = '{owner_type}' "
-                f"AND tr.owner_id = {alias}.id)"
-            )
-        elif field == "phonology":
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM phonology p WHERE p.owner_type = '{owner_type}' "
-                f"AND p.owner_id = {alias}.id)"
-            )
-        elif field == "audio":
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM audio a WHERE a.owner_type = '{owner_type}' "
-                f"AND a.owner_id = {alias}.id)"
-            )
-        elif field in {"class", "sclass", "source"}:
-            column = dataset_expression(level, field).removesuffix(f" AS {field}")
-            clauses.append(f"COALESCE({column}, '') <> ''")
+            clauses.append(f"{level.alias}.tiers & {ANY_FORM}")
+        elif field in {"class", "sclass"}:
+            clauses.append(f"{level.alias}.{field} <> ''")
+        elif field == "source":
+            clauses.append("s.source <> ''")
         elif field == "tokens":
-            clauses.append("EXISTS (SELECT 1 FROM tokens tok WHERE tok.sentence_id = s.id)")
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM token_data token WHERE {children('token', 's.key')})"
+            )
+    if required:
+        clauses.append(f"{level.alias}.tiers & {required} = {required}")
     return clauses

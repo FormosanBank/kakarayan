@@ -162,22 +162,25 @@ def sample_requests(
         ]
         terms = connection.execute(
             """
-            SELECT language_id, headword FROM (
-              SELECT language_id, headword, ROW_NUMBER() OVER (
-                PARTITION BY language_id ORDER BY SUM(occurrences) DESC, headword
+            SELECT l.language_id, h.headword FROM (
+              SELECT h.language, h.headword, ROW_NUMBER() OVER (
+                PARTITION BY h.language ORDER BY SUM(f.occurrences) DESC, h.headword
               ) AS rank
-              FROM dictionary_terms GROUP BY language_id, headword
-            ) WHERE rank <= 3 ORDER BY language_id, rank
+              FROM headword_forms f JOIN headwords h ON h.key = f.headword GROUP BY h.key
+            ) h JOIN languages l ON l.key = h.language
+            WHERE rank <= 3 ORDER BY l.language_id, rank
             """
         ).fetchall()
         reverse_terms = connection.execute(
             """
-            SELECT language_id, xml_lang, normalized FROM (
-              SELECT language_id, xml_lang, normalized, ROW_NUMBER() OVER (
-                PARTITION BY language_id, xml_lang ORDER BY SUM(occurrences) DESC, normalized
+            SELECT l.language_id, r.xml_lang, r.value FROM (
+              SELECT h.language, g.xml_lang, g.value, ROW_NUMBER() OVER (
+                PARTITION BY h.language, g.xml_lang ORDER BY SUM(g.occurrences) DESC, g.value
               ) AS rank
-              FROM reverse_dictionary_terms GROUP BY language_id, xml_lang, normalized
-            ) WHERE rank = 1 ORDER BY language_id, xml_lang
+              FROM headword_glosses g JOIN headwords h ON h.key = g.headword
+              GROUP BY h.language, g.xml_lang, g.value
+            ) r JOIN languages l ON l.key = r.language
+            WHERE rank = 1 ORDER BY l.language_id, r.xml_lang
             """
         ).fetchall()
     finally:

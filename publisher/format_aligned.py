@@ -11,6 +11,8 @@ from typing import Any
 
 from lxml import etree
 
+from api.layout import CHILD_BITS
+from api.lookup import children
 from publisher.archive import write_zip
 from publisher.release_db import open_release
 
@@ -203,21 +205,20 @@ def write_aligned_package(
     release_id: str,
     rights: dict[str, object],
 ) -> dict[str, int]:
-    query = """
+    query = f"""
         SELECT sv.text_id, sv.sentence_id, sv.corpus_id, sv.language_id, sv.source_path,
                COALESCE(sv.standard_form, sv.original_form, '') AS source_form,
                a.file, a.url, a.source, a.start, a.end,
                COALESCE((
                  SELECT group_concat(text, ' | ')
                  FROM (
-                   SELECT text FROM translations
-                   WHERE owner_type = 'sentence' AND owner_id = sv.sentence_id
-                   ORDER BY position
+                   SELECT r.text FROM translation_data r
+                   WHERE {children("r", "sv.key")} AND r.level = 1 ORDER BY r.key
                  )
                ), '') AS translation
-        FROM sentence_view sv
-        JOIN audio a ON a.owner_type = 'sentence' AND a.owner_id = sv.sentence_id
-        WHERE a.start IS NOT NULL AND a.end IS NOT NULL AND a.end >= a.start
+        FROM audio_data a
+        CROSS JOIN sentence_view sv ON sv.key = a.key >> {CHILD_BITS}
+        WHERE a.level = 1 AND a.start IS NOT NULL AND a.end IS NOT NULL AND a.end >= a.start
           AND COALESCE(a.file, a.url, a.source, '') != ''
         ORDER BY sv.text_id, COALESCE(a.file, a.url, a.source), a.start, a.end,
                  sv.sentence_id

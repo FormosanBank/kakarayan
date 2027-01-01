@@ -6,7 +6,6 @@ import csv
 import json
 import sqlite3
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterator
 from itertools import chain
 from pathlib import Path
@@ -15,10 +14,11 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from api.layout import CHILD_BITS, INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS, child_range
+from api.lookup import children
 from publisher import SCHEMA_VERSION
 from publisher.archive import directory_entries, write_zip
 from publisher.release_db import open_release
-from publisher.tables import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS
 
 _BATCH_SIZE = 50_000
 _HIERARCHY_BATCH_SIZE = 500
@@ -65,7 +65,7 @@ def write_parquet(database: Path, output: Path, release_id: str) -> dict[str, ob
                 write_statistics=True,
             ) as writer:
                 cursor = connection.execute(
-                    f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY rowid'
+                    f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY key'
                 )
                 while rows := cursor.fetchmany(_BATCH_SIZE):
                     arrays = [
@@ -96,112 +96,45 @@ _TIER_TABLES = ("forms", "phonology", "translations", "audio")
 
 
 def _batch_rows(
-    connection: sqlite3.Connection,
-    table: str,
-    foreign_key: str,
-    parent_ids: list[str],
-    order: str,
-) -> list[dict[str, Any]]:
-    placeholders = ", ".join("?" for _ in parent_ids)
-    return [
-        dict(row)
-        for row in connection.execute(
-            f"SELECT * FROM {table} WHERE {foreign_key} IN ({placeholders}) ORDER BY {order}",
-            parent_ids,
-        )
-    ]
-
-
-def _batch_tiers(
-    connection: sqlite3.Connection,
-    sentence_ids: list[str],
-) -> dict[str, dict[tuple[str, str], list[dict[str, Any]]]]:
-    placeholders = ", ".join("?" for _ in sentence_ids)
-    result: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = {}
-    for table in _TIER_TABLES:
-        owners: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-        rows = connection.execute(
-            f"SELECT tier.* FROM {table} tier "
-            "JOIN tier_scope scope ON scope.owner_type = tier.owner_type "
-            "AND scope.owner_id = tier.owner_id "
-            f"WHERE scope.sentence_id IN ({placeholders}) "
-            "ORDER BY scope.sentence_id, tier.owner_type, tier.owner_id, tier.position, tier.id",
-            sentence_ids,
-        )
-        for row in rows:
-            item = dict(row)
-            owners[(str(item["owner_type"]), str(item["owner_id"]))].append(item)
-        result[table] = dict(owners)
-    return result
-
-
-def _owner_tiers(
-    tiers: dict[str, dict[tuple[str, str], list[dict[str, Any]]]],
-    owner_type: str,
-    owner_id: str,
-) -> dict[str, list[dict[str, Any]]]:
-    return {table: tiers[table].get((owner_type, owner_id), []) for table in _TIER_TABLES}
-
-
-def _sentence_records(
-    connection: sqlite3.Connection,
-    *,
-    partitioned: bool = False,
+    connection: sqlite3.Connection, table: str, keys: tuple[int, int]
 ) -> Iterator[dict[str, Any]]:
-    order = (
-        "language_id, corpus_id, source_path, source_ordinal, sentence_id"
-        if partitioned
-        else "source_path, source_ordinal, sentence_id"
-    )
-    cursor = connection.execute(f"SELECT * FROM sentence_view ORDER BY {order}")
+    """Read one table's rows for consecutive sentences, in document order."""
+    columns = ", ".join(f'"{column}"' for column in TABLE_COLUMNS[table])
+    for row in connection.execute(
+        f"SELECT {columns} FROM {table} WHERE key BETWEEN ? AND ? ORDER BY key", keys
+    ):
+        yield dict(row)
+
+
+def _sentence_records(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
+    """Yield nested sentences by language, corpus, source path, and XML position."""
+    cursor = connection.execute("SELECT * FROM sentence_view ORDER BY key")
     while sentence_rows := cursor.fetchmany(_HIERARCHY_BATCH_SIZE):
         sentences = [dict(row) for row in sentence_rows]
-        sentence_ids = [str(sentence["sentence_id"]) for sentence in sentences]
-        tiers = _batch_tiers(connection, sentence_ids)
-
-        tokens_by_sentence: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-        for token in _batch_rows(
-            connection,
-            "tokens",
-            "sentence_id",
-            sentence_ids,
-            "sentence_id, position, id",
-        ):
-            tokens_by_sentence[str(token["sentence_id"])].append(token)
-
-        words_by_sentence: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-        words = _batch_rows(
-            connection,
-            "words",
-            "parent_id",
-            sentence_ids,
-            "parent_id, position, id",
+        keys = (
+            child_range(sentences[0]["key"])[0],
+            child_range(sentences[-1]["key"])[1],
         )
-        morphemes_by_word: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-        placeholders = ", ".join("?" for _ in sentence_ids)
-        morpheme_rows = connection.execute(
-            "SELECT m.* FROM morphemes m JOIN words w ON w.id = m.parent_id "
-            f"WHERE w.parent_id IN ({placeholders}) "
-            "ORDER BY w.parent_id, w.position, m.position, m.id",
-            sentence_ids,
-        )
-        for morpheme_row in morpheme_rows:
-            morpheme = dict(morpheme_row)
-            morpheme_id = str(morpheme["id"])
-            morpheme["tiers"] = _owner_tiers(tiers, "morpheme", morpheme_id)
-            morphemes_by_word[str(morpheme["parent_id"])].append(morpheme)
-        for word in words:
-            word_id = str(word["id"])
-            word["tiers"] = _owner_tiers(tiers, "word", word_id)
-            word["morphemes"] = morphemes_by_word[word_id]
-            words_by_sentence[str(word["parent_id"])].append(word)
-
+        records: dict[str, dict[str, Any]] = {}
         for sentence in sentences:
-            sentence_id = str(sentence["sentence_id"])
-            sentence["tiers"] = _owner_tiers(tiers, "sentence", sentence_id)
-            sentence["tokens"] = tokens_by_sentence[sentence_id]
-            sentence["words"] = words_by_sentence[sentence_id]
-            yield sentence
+            del sentence["key"]
+            sentence.update(tokens=[], words=[], tiers={table: [] for table in _TIER_TABLES})
+            records[sentence["sentence_id"]] = sentence
+        for token in _batch_rows(connection, "tokens", keys):
+            records[token["sentence_id"]]["tokens"].append(token)
+        for table in ("words", "morphemes"):
+            for item in _batch_rows(connection, table, keys):
+                records[item["parent_id"]][table].append(item)
+                item["tiers"] = {tier: [] for tier in _TIER_TABLES}
+                if table == "words":
+                    item["morphemes"] = []
+                records[item["id"]] = item
+        for table in _TIER_TABLES:
+            for item in _batch_rows(connection, table, keys):
+                # Text-owned audio between two texts is not part of any sentence.
+                if item["owner_id"] in records:
+                    records[item["owner_id"]]["tiers"][table].append(item)
+        yield from sentences
 
 
 def write_hierarchical_jsonl(
@@ -256,7 +189,7 @@ def write_hierarchical_jsonl(
             scope_rows = 0
 
         with open_release(database) as connection:
-            for sentence in _sentence_records(connection, partitioned=True):
+            for sentence in _sentence_records(connection):
                 next_scope = (sentence["language_id"], sentence["corpus_id"])
                 if next_scope != scope:
                     package_scope()
@@ -285,19 +218,24 @@ def write_hierarchical_jsonl(
 
 def write_plain_text(database: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
-    sentence_query = """
+    sentence_query = f"""
         SELECT sentence_id, language_id, corpus_id, source_path, source_ordinal,
                COALESCE(standard_form, original_form, '') AS source_form,
                COALESCE((
                  SELECT group_concat(text, ' | ')
                  FROM (
-                   SELECT text FROM translations
-                   WHERE owner_type = 'sentence' AND owner_id = sentence_id
-                   ORDER BY position
+                   SELECT r.text FROM translation_data r
+                   WHERE {children("r", "sv.key")} AND r.level = 1 ORDER BY r.key
                  )
-               ), '') AS translation
-        FROM sentence_view
-        ORDER BY source_path, source_ordinal, sentence_id
+               ), '') AS translation,
+               COALESCE((
+                 SELECT group_concat(surface, ' ')
+                 FROM (
+                   SELECT r.surface FROM token_data r
+                   WHERE {children("r", "sv.key")} ORDER BY r.key
+                 )
+               ), '') AS tokens
+        FROM sentence_view sv ORDER BY sv.key
     """
     with (
         open_release(database) as connection,
@@ -320,44 +258,25 @@ def write_plain_text(database: Path, output: Path) -> None:
         rows = connection.execute(sentence_query)
         for row in rows:
             source.write(f"{row['source_form']}\n")
-            writer.writerow(row)
-            token_line = " ".join(
-                item[0]
-                for item in connection.execute(
-                    "SELECT surface FROM tokens WHERE sentence_id = ? ORDER BY position",
-                    (row["sentence_id"],),
-                )
-            )
+            writer.writerow(row[:-1])
             interlinear.write(
                 f"\\id {row['sentence_id']}\n"
                 f"\\tx {row['source_form']}\n"
-                f"\\mb {token_line}\n"
+                f"\\mb {row['tokens']}\n"
                 f"\\ft {row['translation']}\n\n"
             )
 
 
 def write_audio_manifest(database: Path, output: Path) -> None:
-    query = """
-        WITH owner_scope(owner_type, owner_id, text_id, sentence_id) AS (
-          SELECT 'text', id, id, NULL FROM texts
-          UNION ALL
-          SELECT 'sentence', id, parent_id, id FROM sentences
-          UNION ALL
-          SELECT 'word', w.id, s.parent_id, s.id
-          FROM words w JOIN sentences s ON s.id = w.parent_id
-          UNION ALL
-          SELECT 'morpheme', m.id, s.parent_id, s.id
-          FROM morphemes m
-          JOIN words w ON w.id = m.parent_id
-          JOIN sentences s ON s.id = w.parent_id
-        )
-        SELECT a.*, scope.text_id, scope.sentence_id, t.corpus_id, t.language_id,
-               t.dialect, t.source_path
+    columns = ", ".join(f'a."{column}"' for column in TABLE_COLUMNS["audio"])
+    query = f"""
+        SELECT {columns}, t.id AS text_id,
+               'sentence_' || lower(hex(s.hash)) AS sentence_id,
+               t.corpus_id, t.language_id, t.dialect, t.source_path
         FROM audio a
-        JOIN owner_scope scope
-          ON scope.owner_type = a.owner_type AND scope.owner_id = a.owner_id
-        JOIN texts t ON t.id = scope.text_id
-        ORDER BY t.source_path, a.owner_type, a.owner_id, a.position
+        LEFT JOIN sentence_data s ON s.key = a.key >> {CHILD_BITS}
+        JOIN texts t ON t.key = COALESCE(s.text_key, a.key >> {CHILD_BITS})
+        ORDER BY a.key
     """
     with (
         open_release(database) as connection,
@@ -368,9 +287,8 @@ def write_audio_manifest(database: Path, output: Path) -> None:
         ) as stream,
     ):
         cursor = connection.execute(query)
-        columns = tuple(item[0] for item in cursor.description)
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-        writer.writerow(columns)
+        writer.writerow(item[0] for item in cursor.description)
         for row in cursor:
             writer.writerow([r"\N" if value is None else value for value in row])
 
