@@ -99,9 +99,8 @@
   }
 
   .page-wrap,
-  .page-wrap--wide,
   .page-wrap--prose {
-    width: min(calc(100% - 32px), var(--page-wide));
+    width: min(calc(100% - 32px), var(--page-width));
     padding: 48px 0 72px;
   }
 

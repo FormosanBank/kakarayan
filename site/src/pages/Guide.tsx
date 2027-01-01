@@ -33,7 +33,7 @@ export function Guide({data}: {data: AppData}) {
   }, [frameLoading, pageUrl]);
 
   return (
-    <div className="page-wrap page-wrap--wide guide-page">
+    <div className="page-wrap guide-page">
       <PageIntro title={tx("Docs", "文件")} />
       <section className="guide-browser" aria-labelledby="guide-reader-title">
         <header className="guide-browser__bar">

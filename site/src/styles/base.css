@@ -19,8 +19,7 @@
   --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
   --content: 720px;
   --wide: 1120px;
-  --page-width: 960px;
-  --page-wide: 1120px;
+  --page-width: 1120px;
   --prose-width: 720px;
   --surface: var(--surface-soft);
   --line-strong: var(--hairline-strong);
@@ -189,10 +188,6 @@ h3 {
   min-height: 70vh;
   padding: 64px 0 96px;
   margin: 0 auto;
-}
-
-.page-wrap--wide {
-  width: min(calc(100% - 48px), var(--page-wide));
 }
 
 .page-wrap--prose {

@@ -36,7 +36,8 @@ Configured once by an administrator:
 
 `.github/workflows/ci.yml` runs:
 - Python formatting, lint, typing, tests, and dependency audit;
-- an API image build and fixture readiness test;
+- an API image build, and a restart of the host's own service definition under constant
+  requests, none of which may fail;
 - frontend audit, lint, typing, unit tests, production build, and site verification;
 - one Chromium contract and accessibility journey;
 - dependency review.
@@ -77,18 +78,20 @@ The workflow:
 1. Resolves the source ref once and requires successful main CI for the dispatched commit.
 2. Builds the release, verifies schemas, SQLite, checksums, inventory, source identity, and
    rights, and reconciles every prepared format against the database.
-3. Starts the API on the verified database. Every sampled real record and query
-   (`api/benchmark.py --sample-database`) must return 200, then the query benchmark must
-   meet its budgets. The API log is kept with the measurements.
-4. Uploads the assets, verifies each one against the manifest, and publishes the release.
+3. Starts the API on the verified database. About 1,000 sampled real records and queries
+   (`api/benchmark.py --sample-database`) must return 200 and meet a latency budget the first
+   time they are asked. The repeated query benchmark must also meet its budgets. The API log
+   is kept with the measurements.
+4. Uploads the assets in parallel, verifies each one against the manifest, and publishes the release.
    A partially uploaded draft from an interrupted run resumes only when every existing asset
    matches. Published releases are never changed.
 5. Deploys the API (**Deploy the query API**).
 6. Deploys Pages for the same release (**Deploy GitHub Pages**) and verifies the live site.
 
-A routine release takes about an hour of runner time. Lookups show as unavailable for the
-few minutes between the API switching releases and Pages finishing, because the site
-refuses to mix releases. Release during quiet hours.
+Lookups stay available during a release. The API keeps serving the previous release next to
+the new one until the next deploy, and Caddy holds requests for the seconds its container
+restarts. The exception is a release that changes the read-model version: the API cannot open
+the older database, so open pages must update.
 
 ## Smaller deploys
 

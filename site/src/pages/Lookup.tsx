@@ -25,7 +25,7 @@ export function Lookup({data}: {data: AppData}) {
   }
 
   return (
-    <div className="page-wrap page-wrap--wide lookup-page">
+    <div className="page-wrap lookup-page">
       <PageIntro title={tx("Dictionary and sentences", "單詞釋義與語境例句")} />
       <LookupKindToggle kind={kind} onChange={selectKind} />
       <div id="lookup-results">

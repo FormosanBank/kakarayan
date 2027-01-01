@@ -43,10 +43,11 @@ logic changes without a new corpus commit. Its manifest records:
 - compressed and expanded identity for the query database.
 
 The site requires all static envelopes to agree on release ID, source commit, and Kakarayan
-commit. It then checks `/readyz` with a short timeout and enables interactive queries only
-when the API serves the same release. Static documentation, catalogues, downloads, and local
-cards remain usable if the query service is unavailable or busy. A static or API release
-mismatch fails closed.
+commit. Every query names that release, and the API answers only for the current release and
+the one before it, so results never mix releases and open pages survive a release. `/readyz`
+reports both. When a cached site is older than that, it updates itself on arrival, or asks
+the visitor to update or reload if they are already using the page. Static documentation, catalogues,
+downloads, and local cards remain usable if the query service is unavailable or busy.
 
 ## React boundary
 
@@ -64,9 +65,14 @@ discards them, or explicitly submits them to the named ASR provider.
 
 ## Query application boundary
 
-The FastAPI process serves one already activated SQLite database. Routes call one concrete
-`CorpusStore`; there is no second query engine, queue, account system, write API, or generic
-storage layer.
+The FastAPI process serves the activated SQLite database, and the retained previous one while
+its read model still matches. Routes call one concrete `CorpusStore` per release. There is no
+second query engine, queue, account system, write API, or generic storage layer.
+
+Lookups are fast because of the data layout, not caching. Keys follow result order, so a
+page of results is read in order and stops at its limit. One substring index answers exact,
+prefix, and contains searches, because each value is stored between boundary marks. What a
+dictionary entry shows is stored next to its headword.
 
 The API owns:
 
@@ -83,9 +89,8 @@ The API owns:
 - health, readiness, release identity, and privacy-preserving operational records.
 
 Successful release-scoped GET responses are public and cacheable for five minutes. The data
-release is immutable, but API representations may receive bug fixes, so the web client bypasses
-stale browser entries when it queries the service. Validation and readiness responses are not
-cached. Query length, page size, SQLite work, and export rows have high finite limits. Export
+release is immutable, but API representations may receive bug fixes. Validation and readiness
+responses are not cached. Query length, page size, SQLite work, and export rows have high finite limits. Export
 bytes are streamed rather than buffered in API memory.
 
 The offline cache is one content-verified shell and metadata generation. Updates wait for
@@ -100,22 +105,24 @@ shell key regardless of query parameters. Optional catalogue failures remain ret
 1. Read a local or HTTPS manifest.
 2. Select exactly one SQLite artifact.
 3. Enforce download and expansion limits.
-4. Verify compressed and expanded checksums and sizes. Matching bytes are the database
-   that passed SQLite integrity checks in the build and in release verification.
+4. Expand the download as it arrives, and verify compressed and expanded checksums and
+   sizes. Matching bytes are the database that passed SQLite integrity checks in the build
+   and in release verification.
 5. Atomically select the directory containing both validated files.
 
 Runtime startup performs no network access, decompression, or full integrity scan. It opens
 the database as immutable and read-only, checks required tables and embedded release
-metadata, and becomes ready only when database and manifest identities agree.
+metadata, and becomes ready only when database and manifest identities agree. It then reads
+the search tables once in the background, so the first lookups do not wait for the disk.
 
 Rollback selects a retained generation and its compatible tested image. The old process
 pins its generation until restart, so failed staging cannot change its database or metadata.
 
 ## Publisher boundary
 
-The publisher validates a clean public checkout, parses source XML once, creates canonical
-search columns, builds the SQLite read model, and derives static metadata and prepared
-downloads. It also owns rights filtering, citations, deterministic archives, manifests, and
+The publisher validates a clean public checkout, parses source XML once in parallel, creates
+canonical search columns, builds the SQLite read model, and derives static metadata and
+prepared downloads. It also owns rights filtering, citations, deterministic archives, manifests, and
 checksums.
 
 There is one full publication command and one invented-data fixture command. Publication
@@ -126,9 +133,6 @@ does not build a browser search engine or a second source projection.
 - GitHub Pages serves the application and static metadata.
 - GitHub Releases serves immutable prepared downloads and the compressed query read model.
 - The Tokyo Lightsail Docker deployment serves the query API.
-- Its immutable SQLite read model includes language-scoped Formosan sentence, translation
-  sentence, reverse-dictionary, and dictionary-entry terms so lookup does not scan complete
-  tier inventories.
 - Hugging Face model services provide optional MT and ASR.
 - The FormosanBank documentation site (`formosanbank.github.io/FormosanBank`) is the
   maintained long-form documentation, embedded by the Docs route in English or Traditional
@@ -143,7 +147,8 @@ cannot remove static catalogues, prepared downloads, documentation, or local stu
 | --- | --- |
 | Site | `site/src/main.tsx`, `site/src/App.tsx` |
 | API | `api/app.py` |
-| Query store | `api/store.py` |
+| Query store | `api/store.py`, `api/lookup.py`, `api/dictionary.py` |
+| Read-model layout | `api/layout.py`, `publisher/read_model.py` |
 | Release activation | `api/prepare_release.py` |
 | Publication | `publisher/cli.py`, `publisher/build.py` |
 | Fixture publication | `publisher/fixture_cli.py` |

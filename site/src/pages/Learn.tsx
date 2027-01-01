@@ -71,7 +71,7 @@ export function Learn({data}: {data: AppData}) {
     ["lessons", tx("Notes", "筆記")],
   ];
   return (
-    <div className="page-wrap page-wrap--wide learner-page">
+    <div className="page-wrap learner-page">
       <PageIntro title={t("learn.title")} />
       {language && (
         <section className="learner-toolbar" aria-label={tx("Learning context", "學習範圍")}>

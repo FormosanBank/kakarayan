@@ -14,7 +14,7 @@ export function Research({data}: {data: AppData}) {
   const view = params.get("view") === "summaries" ? "summaries" : "builder";
   const [visitedSummaries, setVisitedSummaries] = useState(view === "summaries");
   return (
-    <div className="page-wrap page-wrap--wide">
+    <div className="page-wrap">
       <PageIntro
         title={tx("Research tools", "研究工具")}
       />
