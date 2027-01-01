@@ -119,6 +119,9 @@ class ScopeCatalog:
         )
 
 
+Position = tuple[int, int]  # a result's group, 0 for complete matches or 1, and its key
+
+
 @dataclass(frozen=True)
 class Match:
     """One normalized query, as the substring to find in boundary-marked values."""
@@ -149,6 +152,11 @@ class Match:
         }[mode]
         language = translation_language if direction == "translation" else None
         return cls(query, mode, direction, needle, language or None)
+
+    @property
+    def is_word(self) -> bool:
+        """Whether this is one Formosan word, which the headword tables cover."""
+        return self.direction == "formosan" and not any(map(str.isspace, self.query))
 
     def exactly(self) -> Match:
         """Return the match for complete values only."""
@@ -186,8 +194,7 @@ def sentence_matches(
 ) -> tuple[str, tuple[object, ...]]:
     """Return a query for matching sentence keys that SQLite reads in result order."""
     bounds = (max(selection.first, after + 1), selection.last)
-    one_word = not any(character.isspace() for character in match.query)
-    if match.direction == "formosan" and match.mode == "exact" and one_word:
+    if match.mode == "exact" and match.is_word:
         return (
             "SELECT found.sentence AS key FROM headwords h "
             "CROSS JOIN headword_sentences found ON found.headword = h.key "
@@ -199,6 +206,27 @@ def sentence_matches(
         f"SELECT rowid AS key FROM {table} WHERE {table} MATCH ? AND rowid BETWEEN ? AND ?",
         (expression, *bounds),
     )
+
+
+def ranked_sentence_matches(
+    match: Match, selection: Selection, catalog: ScopeCatalog, *, after: Position
+) -> list[tuple[int, str, tuple[object, ...]]]:
+    """Return one query for sentences with the complete word and one for the other matches.
+
+    Only a single Formosan word has the two groups. Other matches keep source order.
+    """
+    if match.mode == "exact" or not match.is_word:
+        return [(0, *sentence_matches(match, selection, catalog, after=after[1]))]
+    complete = sentence_matches(match.exactly(), selection, catalog, after=after[1])
+    start = after[1] if after[0] else 0
+    partial, parameters = sentence_matches(match, selection, catalog, after=start)
+    others = (
+        f"SELECT c.key FROM ({partial}) c WHERE NOT EXISTS (SELECT 1 FROM headwords h "
+        "CROSS JOIN headword_sentences e ON e.headword = h.key AND e.sentence = c.key "
+        "WHERE h.language = ? AND h.headword = ?)"
+    )
+    queries = [(0, *complete), (1, others, (*parameters, selection.language, match.query))]
+    return queries[after[0] :]
 
 
 def sentence_filters(selection: Selection, requirements: Sequence[TierRequirement]) -> list[str]:

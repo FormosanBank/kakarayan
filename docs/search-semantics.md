@@ -40,8 +40,9 @@ the normalized match positions mapped back to the unchanged displayed spelling, 
 case-fold expansions, combining marks, and nonbreaking spaces.
 
 Dictionary results list complete matches first, then the other prefix or contains matches.
-Within each group the most common word in the language comes first. Sentence results follow
-source order.
+Within each group the most common word in the language comes first. Sentence lookups of one
+Formosan word list sentences with the complete word first. Other sentence results, and all
+exports, follow source order.
 
 These definitions apply in both directions. A Formosan-direction sentence query searches
 original, standardized, and alternate `FORM` values at S, W, and M levels, plus the selected
@@ -75,4 +76,4 @@ representative relevance and performance testing.
 
 Every query requires one FormosanBank display-language identifier. Corpus, dialect,
 translation-language, audio, and linguistic-tier filters narrow that language scope. Results
-are ordered by stable source and record identifiers and paginated with a query-bound cursor.
+are paginated with a query-bound cursor.

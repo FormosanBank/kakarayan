@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from api.layout import TIER_SOURCE, TOKEN_SOURCE, TRIGRAM
-from api.lookup import Match, ScopeCatalog, Selection, holds_needle, sentence_summaries
+from api.lookup import Match, Position, ScopeCatalog, Selection, holds_needle, sentence_summaries
 from api.search import match_snippet, spelling
 
 MEANING_LIMIT = 12
@@ -25,9 +25,6 @@ VALUE_MAX_CHARS = 320
 # glosses, such as case labels, go after the first eight.
 _GLOSS_POSITION = 8
 _GLOSS_COUNT = 4
-
-
-Position = tuple[int, int]  # 0 for an exact match or 1, and the headword's key
 
 
 @dataclass
