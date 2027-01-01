@@ -8,11 +8,13 @@ import json
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 _DRAFT_LISTING_ATTEMPTS = 12
 _DRAFT_LISTING_DELAY_SECONDS = 5
+_PARALLEL_UPLOADS = 4
 
 
 def gh(*arguments: str) -> str:
@@ -150,8 +152,16 @@ def publish_release(directory: Path, repository: str, commit: str) -> None:
     missing = missing_assets(remote, expected)
     if remote["assets"] and "release-manifest.json" in missing:
         raise ValueError("A partially uploaded draft must already have its matching manifest")
-    for name in sorted(missing, key=lambda name: (name != "release-manifest.json", name)):
+
+    def upload_asset(name: str) -> None:
         gh("release", "upload", tag, str(files[name]), "--repo", repository)
+
+    # The manifest goes first, so an interrupted draft can be matched and resumed.
+    if "release-manifest.json" in missing:
+        upload_asset("release-manifest.json")
+        missing.remove("release-manifest.json")
+    with ThreadPoolExecutor(_PARALLEL_UPLOADS) as pool:
+        list(pool.map(upload_asset, missing))
     remote = api(f"repos/{repository}/releases/{remote['id']}")
     if missing_assets(remote, expected):
         raise ValueError("Draft upload is incomplete")
