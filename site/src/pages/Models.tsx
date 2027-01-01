@@ -41,6 +41,14 @@ function targetLanguageForModel(model: ModelEntry, data: AppData) {
   return matches[0];
 }
 
+// The publisher's fixed notes. Text that a model card supplies stays as its authors wrote it.
+const NOTES_IN_CHINESE: Readonly<Record<string, string>> = {
+  "Not stated in structured public model metadata.": "公開的結構化模型中繼資料未說明。",
+  "not stated in structured metadata": "結構化中繼資料未說明",
+  "Machine output may be wrong. It is not expert review, a correction service, or evidence of community endorsement.":
+    "機器輸出可能有誤，並非專家審查或校正服務，也不代表獲得社群認可。",
+};
+
 export function Models({data}: {data: AppData}) {
   const {languageName, number, t, tx} = useI18n();
   const [task, setTask] = useState<"all" | "translation" | "automatic-speech-recognition">(
@@ -58,6 +66,7 @@ export function Models({data}: {data: AppData}) {
   );
   const translationCount = data.models.models.filter((model) => model.task === "translation").length;
   const asrCount = data.models.models.length - translationCount;
+  const note = (text: string) => tx(text, NOTES_IN_CHINESE[text] ?? text);
   const evaluatedCount = data.models.models.filter((model) => model.evaluation_metrics.length > 0).length;
   const licensedCount = data.models.models.filter((model) => model.license !== "unknown").length;
   const availableServices = data.models.services.filter((service) => service.status === "available").length;
@@ -165,10 +174,10 @@ export function Models({data}: {data: AppData}) {
                     <div><dt>{tx("Browser service", "瀏覽器服務")}</dt><dd>{service ? statusLabels[service.status] ?? service.status : tx("not registered", "未登錄")}</dd></div>
                     <div><dt>{tx("Service checked", "服務檢查時間")}</dt><dd>{service?.checked_at ?? tx("not checked", "未檢查")}</dd></div>
                   </dl>
-                  <p><strong>{tx("Intended use:", "預定用途：")}</strong> {model.intended_use}</p>
-                  <p><strong>{tx("License evidence:", "授權證據：")}</strong> {model.license_source}</p>
+                  <p><strong>{tx("Intended use:", "預定用途：")}</strong> {note(model.intended_use)}</p>
+                  <p><strong>{tx("License evidence:", "授權證據：")}</strong> {note(model.license_source)}</p>
                   {model.training_lineage && <p><strong>{tx("Training lineage:", "訓練來源：")}</strong> {model.training_lineage}</p>}
-                  <p><strong>{tx("Limitations:", "限制：")}</strong> {model.limitations}</p>
+                  <p><strong>{tx("Limitations:", "限制：")}</strong> {note(model.limitations)}</p>
                   {model.evaluation_metrics.length > 0 && (
                     <ul>
                       {model.evaluation_metrics.map((metric, index) => (
