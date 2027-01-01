@@ -32,7 +32,7 @@ interface DownloadsCatalog {
 }
 
 const CURATED_DOWNLOAD_PATHS = [
-  "formosanbank.sqlite.xz",
+  "formosanbank.sqlite.zst",
   "prepared/csv-tables.zip",
   "prepared/hierarchical-jsonl.zip",
   "prepared/formosanbank-cldf.zip",

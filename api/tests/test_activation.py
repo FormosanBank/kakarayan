@@ -7,6 +7,7 @@ import subprocess
 from collections import namedtuple
 
 import pytest
+from backports import zstd
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -122,6 +123,29 @@ def test_failed_activation_never_changes_current_generation(
         prepare_release(str(release.output / "release-manifest.json"), root)
     assert (root / "current").resolve() == original
     assert not list(root.glob(".staging-*"))
+
+
+@pytest.mark.parametrize("damage", ["truncated", "changed", "extended"])
+def test_activation_keeps_only_bytes_that_match_the_manifest(public_repo, tmp_path, damage):
+    release = build_release(
+        public_repo, tmp_path / "release", compress_database=True, release_only=True
+    )
+    archive = release.output / "formosanbank.sqlite.zst"
+    body = archive.read_bytes()
+    archive.write_bytes(
+        {
+            "truncated": body[:-100],
+            "changed": body[:-40] + bytes(40),
+            "extended": body + b"more",
+        }[damage]
+    )
+    root = tmp_path / "data"
+    with pytest.raises((ReleaseError, EOFError, zstd.ZstdError)):
+        prepare_release(str(release.output / "release-manifest.json"), root)
+    assert not (root / "current").exists()
+    assert not list(root.glob(".staging-*"))
+    archive.write_bytes(body)
+    assert prepare_release(str(release.output / "release-manifest.json"), root).is_dir()
 
 
 def test_prune_keeps_only_the_selected_generations(tmp_path):

@@ -15,12 +15,12 @@ import pyarrow.parquet as pq
 import pytest
 from jsonschema import ValidationError
 
+from api.release import open_release
 from publisher import PUBLIC_DOWNLOAD_PATHS
 from publisher.build import BuildError, Source, _release_id, build_release
 from publisher.cldf_export import write_cldf_package
 from publisher.format_aligned import write_aligned_package
 from publisher.format_tabular import _sentence_records
-from publisher.release_db import open_release
 from publisher.verify_release import verify_release
 
 
@@ -144,7 +144,7 @@ def test_fixture_release_is_valid_and_deterministic(public_repo: Path, tmp_path:
     )["data"]
     assert downloads["release_id"] == first.release_id
     assert {item["path"] for item in downloads["artifacts"]} == (
-        set(PUBLIC_DOWNLOAD_PATHS) - {"formosanbank.sqlite.xz"}
+        set(PUBLIC_DOWNLOAD_PATHS) - {"formosanbank.sqlite.zst"}
     )
     assert all(item["publishable"] for item in downloads["artifacts"])
     assert all(not item["blocked_reasons"] for item in downloads["artifacts"])
@@ -206,7 +206,7 @@ def test_fixture_release_is_valid_and_deterministic(public_repo: Path, tmp_path:
     statements: list[str] = []
     with open_release(first.output / "formosanbank.sqlite") as connection:
         connection.set_trace_callback(statements.append)
-        assert len(list(_sentence_records(connection))) == 2
+        assert len(list(_sentence_records(connection, 1, 3))) == 2
     selects = [statement for statement in statements if statement.startswith("SELECT")]
     assert len(selects) == 8
     with zipfile.ZipFile(first.output / "prepared" / "csv-tables.zip") as archive:
@@ -293,16 +293,16 @@ def test_database_can_be_packaged_for_github_releases(
         release_only=True,
     )
     assert not (release.output / "formosanbank.sqlite").exists()
-    compressed = release.output / "formosanbank.sqlite.xz"
-    assert compressed.read_bytes()[:6] == b"\xfd7zXZ\x00"
+    compressed = release.output / "formosanbank.sqlite.zst"
+    assert compressed.read_bytes()[:4] == b"\x28\xb5\x2f\xfd"
     manifest = verify_release(release.output, max_artifact_bytes=2 * 1024**3)
     artifact = next(
-        item for item in manifest["artifacts"] if item["path"] == "formosanbank.sqlite.xz"
+        item for item in manifest["artifacts"] if item["path"] == "formosanbank.sqlite.zst"
     )
-    assert artifact["compression"] == "xz"
+    assert artifact["compression"] == "zstd"
     assert artifact["content_media_type"] == "application/vnd.sqlite3"
-    assert artifact["asset_name"] == "formosanbank.sqlite.xz"
-    assert artifact["download_url"].endswith(f"/data-{release.release_id}/formosanbank.sqlite.xz")
+    assert artifact["asset_name"] == "formosanbank.sqlite.zst"
+    assert artifact["download_url"].endswith(f"/data-{release.release_id}/formosanbank.sqlite.zst")
     assert not (release.output / "api").exists()
     assert (release.output / "site-metadata.zip").is_file()
     with zipfile.ZipFile(release.output / "site-metadata.zip") as archive:

@@ -13,8 +13,8 @@ from pathlib import Path
 from pycldf import Generic
 
 from api.layout import child_range
+from api.release import open_release
 from publisher.archive import directory_entries, write_zip
-from publisher.release_db import open_release
 
 
 def _language_rows(connection: sqlite3.Connection) -> list[dict[str, object]]:

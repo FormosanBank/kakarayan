@@ -13,8 +13,8 @@ from lxml import etree
 
 from api.layout import CHILD_BITS
 from api.lookup import children
+from api.release import open_release
 from publisher.archive import write_zip
-from publisher.release_db import open_release
 
 
 def _milliseconds(value: float) -> int:

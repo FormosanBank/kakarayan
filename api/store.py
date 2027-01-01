@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager, closing, suppress
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -35,7 +35,7 @@ from api.lookup import (
 )
 from api.pool import ConnectionPool, QueryBudget, active_query_budget
 from api.records import sentence_detail, text_detail
-from api.release import ReleaseState, readonly_connection
+from api.release import ReleaseState, open_release
 from api.search import MatchMode, normalize_surface
 
 FrequencySort = Literal["count", "form"]
@@ -102,7 +102,7 @@ class CorpusStore:
 
     def warm(self) -> None:
         """Read the search tables once, so the first lookups do not wait for a cold disk."""
-        with closing(readonly_connection(self.state.database_path)) as connection:
+        with open_release(self.state.database_path) as connection:
             connection.set_progress_handler(self._closing.is_set, 1000)
             with suppress(sqlite3.OperationalError):
                 for table in _WARMED_TABLES:

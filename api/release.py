@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import urllib.parse
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +88,10 @@ def readonly_connection(
     return connection
 
 
+def open_release(path: Path) -> AbstractContextManager[sqlite3.Connection]:
+    return closing(readonly_connection(path))
+
+
 def _load_manifest(path: Path) -> dict[str, Any]:
     try:
         raw = path.read_bytes()
@@ -115,7 +119,7 @@ def _fast_database_check(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ReleaseError(f"SQLite release does not exist: {path}")
     try:
-        with closing(readonly_connection(path)) as connection:
+        with open_release(path) as connection:
             table_names = {
                 row[0]
                 for row in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
@@ -160,13 +164,13 @@ def load_release(settings: Settings) -> ReleaseState:
         (
             item
             for item in manifest.get("artifacts", [])
-            if item.get("path") in {"formosanbank.sqlite", "formosanbank.sqlite.xz"}
+            if item.get("path") in {"formosanbank.sqlite", "formosanbank.sqlite.zst"}
         ),
         {},
     )
     manifest_checksum = (
         artifact.get("content_sha256")
-        if artifact.get("compression") == "xz"
+        if artifact.get("compression") == "zstd"
         else artifact.get("sha256")
     )
     if configured_checksum and manifest_checksum != configured_checksum:

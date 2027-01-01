@@ -14,9 +14,11 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+from backports import zstd
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
@@ -295,7 +297,7 @@ def _artifact(
             ".zip": "application/zip",
             ".txt": "text/plain",
             ".sql": "application/sql",
-            ".xz": "application/x-xz",
+            ".zst": "application/zstd",
         }.get(path.suffix, "application/octet-stream"),
         "bytes": path.stat().st_size,
         "sha256": digest.hexdigest(),
@@ -327,7 +329,7 @@ def _artifact_facets(
         }
     )
     name = Path(relative).name
-    if relative == "formosanbank.sqlite.xz":
+    if relative == "formosanbank.sqlite.zst":
         export_format = "sqlite"
     elif "/canonical/" in relative:
         export_format = "xml"
@@ -373,30 +375,31 @@ def _artifact_facets(
     }
 
 
-def _compress_database(path: Path) -> tuple[Path, dict[str, object]]:
-    destination = path.with_suffix(f"{path.suffix}.xz")
-    temporary = destination.with_suffix(f"{destination.suffix}.tmp")
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    size = path.stat().st_size
-    # Multithreaded xz splits fixed 24 MiB blocks, so the bytes do not depend on the
-    # thread count. One thread would switch xz to single-block output.
-    threads = max(2, os.cpu_count() or 2)
-    with temporary.open("wb") as output:
-        subprocess.run(
-            ["xz", "-6", f"--threads={threads}", "--block-size=24MiB", "--stdout", str(path)],
-            stdout=output,
-            check=True,
-        )
-    temporary.replace(destination)
-    path.unlink()
-    return destination, {
-        "compression": "xz",
+def package_database(path: Path) -> dict[str, object]:
+    """Write the database as zstd next to it and describe the uncompressed bytes."""
+    destination = path.with_suffix(f"{path.suffix}.zst")
+    content = hashlib.sha256()
+    parameters = zstd.CompressionParameter
+    compressor = zstd.ZstdCompressor(
+        options={
+            parameters.compression_level: 10,
+            parameters.window_log: 27,
+            parameters.enable_long_distance_matching: 1,
+            parameters.checksum_flag: 1,
+            # The output is the same for any number of workers above zero.
+            parameters.nb_workers: max(1, os.cpu_count() or 1),
+        }
+    )
+    with path.open("rb") as source, destination.open("wb") as output:
+        while chunk := source.read(4 * 1024 * 1024):
+            content.update(chunk)
+            output.write(compressor.compress(chunk))
+        output.write(compressor.flush())
+    return {
+        "compression": "zstd",
         "content_media_type": "application/vnd.sqlite3",
-        "content_bytes": size,
-        "content_sha256": digest.hexdigest(),
+        "content_bytes": path.stat().st_size,
+        "content_sha256": content.hexdigest(),
     }
 
 
@@ -554,8 +557,9 @@ def build_release(
     validate_document(orthography, schema_dir / "orthography.schema.json")
     validate_document(content, schema_dir / "content.schema.json")
 
+    package = {"database": partial(package_database, sqlite_path)} if compress_database else {}
     if include_prepared:
-        prepared_rights, prepared_summary = build_prepared_formats(
+        prepared_rights, prepared_summary, packaged = build_prepared_formats(
             repo=repo,
             output=output,
             database=sqlite_path,
@@ -564,6 +568,7 @@ def build_release(
             rights=rights,
             compact_release=release_only,
             profile=profile,
+            extra_jobs=package,
         )
     else:
         prepared_rights = {}
@@ -572,11 +577,11 @@ def build_release(
             "aligned": {},
             "canonical_packages": 0,
         }
+        packaged = profile.run(package, parallel=False)
     artifact_content: dict[str, dict[str, object]] = {}
     if compress_database:
-        compressed_database, content = _compress_database(sqlite_path)
-        artifact_content[compressed_database.relative_to(output).as_posix()] = content
-        profile.mark("database_compression", compressed_bytes=compressed_database.stat().st_size)
+        artifact_content[f"{sqlite_path.name}.zst"] = packaged["database"]
+        sqlite_path.unlink()
     if release_only:
         write_zip(output / "site-metadata.zip", directory_entries(output / "api"))
         if tables_dir.exists():

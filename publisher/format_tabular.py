@@ -7,7 +7,7 @@ import json
 import sqlite3
 import tempfile
 from collections.abc import Iterator
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +16,13 @@ import pyarrow.parquet as pq
 
 from api.layout import CHILD_BITS, INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS, child_range
 from api.lookup import children
+from api.release import open_release
 from publisher import SCHEMA_VERSION
 from publisher.archive import directory_entries, write_zip
-from publisher.release_db import open_release
 
 _BATCH_SIZE = 50_000
 _HIERARCHY_BATCH_SIZE = 500
+JSONL_ROWS_PER_PART = 20_000
 
 
 def _json(value: object) -> str:
@@ -106,9 +107,13 @@ def _batch_rows(
         yield dict(row)
 
 
-def _sentence_records(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
-    """Yield nested sentences by language, corpus, source path, and XML position."""
-    cursor = connection.execute("SELECT * FROM sentence_view ORDER BY key")
+def _sentence_records(
+    connection: sqlite3.Connection, first: int, last: int
+) -> Iterator[dict[str, Any]]:
+    """Yield nested sentences of one key range in source order."""
+    cursor = connection.execute(
+        "SELECT * FROM sentence_view WHERE key BETWEEN ? AND ? ORDER BY key", (first, last)
+    )
     while sentence_rows := cursor.fetchmany(_HIERARCHY_BATCH_SIZE):
         sentences = [dict(row) for row in sentence_rows]
         keys = (
@@ -137,82 +142,49 @@ def _sentence_records(connection: sqlite3.Connection) -> Iterator[dict[str, Any]
         yield from sentences
 
 
-def write_hierarchical_jsonl(
+def jsonl_partitions(database: Path) -> list[tuple[str, str, int, int]]:
+    """Return each language and corpus with its sentence key range, in key order."""
+    with open_release(database) as connection:
+        return [
+            tuple(row)
+            for row in connection.execute(
+                "SELECT l.language_id, s.corpus_id, MIN(s.first_key), MAX(s.last_key) "
+                "FROM scopes s JOIN languages l ON l.key = s.language "
+                "GROUP BY 1, 2 HAVING SUM(s.last_key > s.first_key) ORDER BY 1, 2"
+            )
+        ]
+
+
+def write_jsonl_partition(
     database: Path,
     output: Path,
-    release_id: str,
-    *,
-    rows_per_part: int = 20_000,
-    package_metadata: list[tuple[str, Path]] | None = None,
+    partition: tuple[str, str, int, int],
+    package_metadata: list[tuple[str, Path]],
 ) -> dict[str, object]:
+    """Write one language and corpus as a ZIP of nested sentence JSON Lines parts."""
+    language_id, corpus_id, first, last = partition
     output.mkdir(parents=True, exist_ok=True)
-    partitions: list[dict[str, object]] = []
-    with tempfile.TemporaryDirectory(prefix="kakarayan-jsonl-") as temporary_name:
+    zip_path = output / f"{language_id}--{corpus_id}.zip"
+    records = 0
+    with (
+        tempfile.TemporaryDirectory(prefix="kakarayan-jsonl-") as temporary_name,
+        open_release(database) as connection,
+    ):
         temporary = Path(temporary_name)
-        scope: tuple[str, str] | None = None
-        stream: Any = None
-        part = 0
-        part_rows = 0
-        scope_rows = 0
-
-        def close_stream() -> None:
-            nonlocal stream
-            if stream is not None:
-                stream.close()
-                stream = None
-
-        def package_scope() -> None:
-            nonlocal part, part_rows, scope_rows
-            close_stream()
-            if scope is None:
-                return
-            language_id, corpus_id = scope
-            zip_path = output / f"{language_id}--{corpus_id}.zip"
-            write_zip(
-                zip_path,
-                chain(directory_entries(temporary), package_metadata or []),
-            )
-            partitions.append(
-                {
-                    "path": f"jsonl/{zip_path.name}",
-                    "language_id": language_id,
-                    "corpus_id": corpus_id,
-                    "records": scope_rows,
-                    "parts": part + int(part_rows > 0),
-                    "bytes": zip_path.stat().st_size,
-                }
-            )
-            for candidate in temporary.iterdir():
-                candidate.unlink()
-            part = 0
-            part_rows = 0
-            scope_rows = 0
-
-        with open_release(database) as connection:
-            for sentence in _sentence_records(connection):
-                next_scope = (sentence["language_id"], sentence["corpus_id"])
-                if next_scope != scope:
-                    package_scope()
-                    scope = next_scope
-                if stream is None or part_rows >= rows_per_part:
-                    close_stream()
-                    if part_rows:
-                        part += 1
-                    part_rows = 0
-                    stream = (temporary / f"part-{part:04d}.jsonl").open(
-                        "w",
-                        encoding="utf-8",
-                        newline="\n",
-                    )
-                stream.write(_json(sentence) + "\n")
-                part_rows += 1
-                scope_rows += 1
-            package_scope()
+        sentences = _sentence_records(connection, first, last)
+        while part := list(islice(sentences, JSONL_ROWS_PER_PART)):
+            name = f"part-{records // JSONL_ROWS_PER_PART:04d}.jsonl"
+            with (temporary / name).open("w", encoding="utf-8", newline="\n") as stream:
+                stream.writelines(_json(sentence) + "\n" for sentence in part)
+            records += len(part)
+        write_zip(zip_path, chain(directory_entries(temporary), package_metadata))
     return {
-        "release_id": release_id,
-        "record_unit": "hierarchical sentence",
-        "rows_per_part": rows_per_part,
-        "partitions": partitions,
+        "path": f"jsonl/{zip_path.name}",
+        "language_id": language_id,
+        "corpus_id": corpus_id,
+        "records": records,
+        "parts": -(-records // JSONL_ROWS_PER_PART),
+        "bytes": zip_path.stat().st_size,
     }
 
 
