@@ -174,6 +174,11 @@ export function useSearchParams(): [
   return [search, setSearch];
 }
 
+export function useNavigate(): (to: string) => void {
+  const guard = useContext(NavigationGuardContext);
+  return useCallback((to: string) => { if (guard.request(true)) pushRoute(routeHref(to)); }, [guard]);
+}
+
 export function NavigationBlocker({active, message}: {active: boolean; message: string}) {
   const guard = useContext(NavigationGuardContext);
   useEffect(() => {

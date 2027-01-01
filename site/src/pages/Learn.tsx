@@ -10,6 +10,7 @@ import {StudyDeck} from "../components/StudyDeck";
 import {Tabs} from "../components/Tabs";
 import {ResourceGate} from "../components/LoadingState";
 import {useI18n} from "../i18n";
+import {rememberLanguage, startingLanguage} from "../preferredLanguage";
 import {useSearchParams} from "../routing";
 import type {AppData, DictionaryEntry, SearchRecord} from "../types";
 
@@ -19,13 +20,10 @@ const STUDIO_TABS: StudioTab[] = ["lookup", "deck", "practice", "translation", "
 export function Learn({data}: {data: AppData}) {
   const {dialectName, languageName, locale, t, tx} = useI18n();
   const [params, setParams] = useSearchParams();
-  const amis = data.languages.find((language) => language.name === "Amis");
-  const requestedLanguage = params.get("language");
-  const initialLanguage = data.languages.find((language) => language.id === requestedLanguage) ?? amis ?? data.languages[0];
-  const languageId = initialLanguage?.id ?? "";
-  const language = data.languages.find((item) => item.id === languageId) ?? data.languages[0];
+  const languageId = startingLanguage(data, params.get("language"));
+  const language = data.languages.find((item) => item.id === languageId);
   const requestedDialect = params.get("dialect") ?? "";
-  const dialect = initialLanguage?.dialects.includes(requestedDialect) ? requestedDialect : "";
+  const dialect = language?.dialects.includes(requestedDialect) ? requestedDialect : "";
   const tab = STUDIO_TABS.find((value) => value === params.get("tool")) ?? "lookup";
   const [visited, setVisited] = useState(() => new Set<StudioTab>([tab]));
   if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
@@ -47,6 +45,7 @@ export function Learn({data}: {data: AppData}) {
   const notes = data.content.entries.filter((entry) => entry.target_language_id === languageId &&
     entry.interface_language === locale && (!dialect || !entry.dialects.length || entry.dialects.includes(dialect)));
   function changeLanguage(nextId: string) {
+    rememberLanguage(nextId);
     updateScope({language: nextId, dialect: "", corpus: "", q: ""});
   }
 

@@ -503,6 +503,34 @@ test("links, lookup types, and record links show their results without another c
   await expect(linked).toHaveCount(0);
 });
 
+test("the home page searches either way and remembers the language", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("");
+  await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
+  await page.getByRole("textbox", {name: "Word, or its Chinese meaning"}).fill("lima");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(page.locator(".dictionary-entry h2").first()).toContainText("lima");
+  await page.goBack();
+  await page.getByRole("textbox", {name: "Word, or its Chinese meaning"}).fill("虛構");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:zho");
+  await page.getByRole("button", {name: "Sentences", exact: true}).click();
+  await expect(page.locator(".result-card--summary").first()).toContainText("虛構測試句");
+  await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Atayal"});
+  await page.goto("lookup");
+  await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
+  await page.goto("learn");
+  await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
+});
+
+test("an empty Formosan result offers the same words in translations", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=sentences&q=fictional&language=lang_amis");
+  await page.getByRole("button", {name: "Search English translations for “fictional”"}).click();
+  await expect(page.locator(".result-card--summary").first()).toContainText("A fictional translated line.");
+  await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:eng");
+});
+
 test("lookup and record requests never leave stale results on screen", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   let holdSearch = false;

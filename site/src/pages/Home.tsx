@@ -1,6 +1,44 @@
+import {useState, type FormEvent} from "react";
+
 import {useI18n} from "../i18n";
-import {Link} from "../routing";
+import {rememberLanguage, startingLanguage} from "../preferredLanguage";
+import {Link, useNavigate} from "../routing";
 import type {AppData} from "../types";
+
+// Chinese text is a translation, so it searches from Chinese into the Formosan language.
+const HAN = /\p{Script=Han}/u;
+
+function HomeLookup({data}: {data: AppData}) {
+  const {languageName, t, tx} = useI18n();
+  const navigate = useNavigate();
+  const [languageId, setLanguageId] = useState(() => startingLanguage(data, null));
+  const [query, setQuery] = useState("");
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    navigate(`/lookup?${new URLSearchParams({
+      type: "dictionary",
+      language: languageId,
+      ...(text && {q: text}),
+      ...(HAN.test(text) && {direction: "translation", target: "zho", mode: "contains"}),
+    })}`);
+  }
+  return (
+    <form className="home-lookup" role="search" onSubmit={submit}>
+      <label className="field">
+        {tx("Formosan language", "臺灣南島語")}
+        <select value={languageId} onChange={(event) => { rememberLanguage(event.target.value); setLanguageId(event.target.value); }}>
+          {data.languages.map((language) => <option key={language.id} value={language.id}>{languageName(language)}</option>)}
+        </select>
+      </label>
+      <label className="field">
+        {tx("Word, or its Chinese meaning", "單詞或中文釋義")}
+        <input value={query} maxLength={2048} autoComplete="off" onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      <button className="button button--primary">{t("search.submit")}</button>
+    </form>
+  );
+}
 
 export function Home({data}: {data: AppData}) {
   const {number, t, tx} = useI18n();
@@ -71,9 +109,7 @@ export function Home({data}: {data: AppData}) {
             {number(data.languages.length)} {tx("languages", "種語言")} · {number(counts.sentences)} {tx("sentences", "句子")}
           </code>
         </div>
-        <Link className="button button--primary" to="/lookup">
-          {tx("Open lookup", "開啟查詢")}
-        </Link>
+        <HomeLookup data={data} />
       </section>
 
       <section className="home-audiences" aria-labelledby="home-audiences-title">

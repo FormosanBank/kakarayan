@@ -113,6 +113,10 @@
     padding: 56px 0 72px;
   }
 
+  .home-lookup {
+    grid-template-columns: 1fr;
+  }
+
   .home-hero h1 {
     font-size: 28px;
   }

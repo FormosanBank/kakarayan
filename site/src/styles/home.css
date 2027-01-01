@@ -54,6 +54,20 @@
   font-size: 14px;
 }
 
+.home-lookup {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  margin-top: 8px;
+  align-items: end;
+  text-align: left;
+}
+
+.home-lookup .button {
+  min-height: 42px;
+}
+
 .home-audiences,
 .home-stats,
 .home-tools {

@@ -23,7 +23,7 @@ export default tseslint.config(
         "warn",
         {
           allowConstantExport: true,
-          allowExportNames: ["useI18n", "useRoutePath", "useSearchParams", "useNavigationPermission", "useUnsavedWork"],
+          allowExportNames: ["useI18n", "useRoutePath", "useSearchParams", "useNavigationPermission", "useUnsavedWork", "useNavigate"],
         },
       ],
       "@typescript-eslint/consistent-type-imports": "error",
