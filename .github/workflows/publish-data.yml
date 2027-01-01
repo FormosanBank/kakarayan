@@ -27,6 +27,9 @@ on:
   schedule:
     - cron: "23 18 * * *"
 
+# Each job asks for what it needs.
+permissions: {}
+
 # Ignored CI events get their own group, so they cannot replace a waiting release.
 concurrency:
   group: >-
