@@ -666,6 +666,8 @@ test("source audio playback stays inside the XML alignment", async ({page}, test
 
   await player.evaluate(async (audio) => {
     const element = audio as HTMLAudioElement;
+    // Without sound output, such as on a locked computer, only muted audio plays at full speed.
+    element.muted = true;
     element.currentTime = 3.55;
     await element.play();
   });
