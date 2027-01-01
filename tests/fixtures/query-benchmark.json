@@ -1,5 +1,6 @@
 {
   "schema_version": "1.0.0",
+  "sample": {"maximum_p95_ms": 150, "maximum_slowest_ms": 1000},
   "cases": [
     {
       "name": "dictionary exact",

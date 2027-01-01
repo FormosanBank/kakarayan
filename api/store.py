@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing, suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -34,10 +35,30 @@ from api.lookup import (
 )
 from api.pool import ConnectionPool, QueryBudget, active_query_budget
 from api.records import sentence_detail, text_detail
-from api.release import ReleaseState
+from api.release import ReleaseState, readonly_connection
 from api.search import MatchMode, normalize_surface
 
 FrequencySort = Literal["count", "form"]
+
+# About 1 GB of the 2.3 GB database. Full-text tables keep their postings in "_data".
+_WARMED_TABLES = (
+    "texts",
+    "sentence_data",
+    "annotations",
+    "headwords",
+    "headword_forms",
+    "headword_definitions",
+    "headword_glosses",
+    "headword_pronunciations",
+    "headword_sentences",
+    "headword_search_data",
+    "gloss_search_data",
+    "gloss_grams_data",
+    "translation_search_data",
+    "translation_grams_data",
+    "formosan_grams_data",
+    "formosan_search_data",
+)
 
 
 @dataclass(frozen=True)
@@ -70,12 +91,22 @@ class CorpusStore:
     def __init__(self, state: ReleaseState, settings: Settings) -> None:
         self.state = state
         self._manifest_version: tuple[int, int, int] | None = None
+        self._closing = threading.Event()
         self._pool = ConnectionPool(state.database_path, settings)
         with self._pool.connect() as connection:
             self._catalog = ScopeCatalog(connection)
 
     def close(self) -> None:
+        self._closing.set()
         self._pool.close()
+
+    def warm(self) -> None:
+        """Read the search tables once, so the first lookups do not wait for a cold disk."""
+        with closing(readonly_connection(self.state.database_path)) as connection:
+            connection.set_progress_handler(self._closing.is_set, 1000)
+            with suppress(sqlite3.OperationalError):
+                for table in _WARMED_TABLES:
+                    connection.execute(f"SELECT COUNT(*) FROM {table} NOT INDEXED").fetchone()
 
     def __enter__(self) -> CorpusStore:
         return self

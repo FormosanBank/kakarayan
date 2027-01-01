@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from typing import Literal
 
@@ -15,8 +14,6 @@ _EDGE_PUNCTUATION = "".join(
         "…—–“”‘’„‚«»「」『』，。！？、；：（）〈〉《》【】",
     ]
 )
-_EDGE_RE = re.compile(f"^[{re.escape(_EDGE_PUNCTUATION)}]+|[{re.escape(_EDGE_PUNCTUATION)}]+$")
-_SPACE_RE = re.compile(r"\s+")
 _WINDOW_CHARS = 2048
 
 
@@ -24,17 +21,15 @@ def normalize_surface(value: str | None) -> str:
     """Normalize one orthographic form without discarding phonemic marks."""
     if not value:
         return ""
-    normalized = unicodedata.normalize("NFC", value)
-    return _EDGE_RE.sub("", normalized).casefold()
+    return unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION).casefold()
 
 
 def normalize_text(value: str | None) -> str:
     """Normalize a translation or multi-word query without outer punctuation."""
     if not value:
         return ""
-    normalized = unicodedata.normalize("NFC", value)
-    collapsed = _SPACE_RE.sub(" ", normalized).strip()
-    return _EDGE_RE.sub("", collapsed).casefold()
+    collapsed = " ".join(unicodedata.normalize("NFC", value).split())
+    return collapsed.strip(_EDGE_PUNCTUATION).casefold()
 
 
 def _match_offset(text: str, needle: str) -> int:

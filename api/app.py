@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
@@ -117,7 +118,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.store = None
-        app.state.startup_error = None
         started = time.perf_counter()
         try:
             state = await asyncio.to_thread(load_release, configured)
@@ -132,8 +132,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 sqlite_mmap_mib=configured.sqlite_mmap_mib,
                 duration_ms=round((time.perf_counter() - started) * 1000),
             )
+            threading.Thread(target=app.state.store.warm, name="warm", daemon=True).start()
         except (OSError, ValueError, ReleaseError, sqlite3.Error) as error:
-            app.state.startup_error = str(error)
             _record(
                 "startup",
                 status="failed",

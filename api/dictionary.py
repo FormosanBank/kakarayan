@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from api.layout import SENTENCE_SOURCE, TRIGRAM
+from api.layout import TIER_SOURCE, TOKEN_SOURCE, TRIGRAM
 from api.lookup import Match, ScopeCatalog, Selection, holds_needle, sentence_summaries
 from api.search import match_snippet
 
@@ -163,13 +163,18 @@ class DictionaryReader:
         ):
             spoken[row["text"]] += row["occurrences"]
         entry.pronunciations = _by_frequency(spoken)
-        for row in self.connection.execute(
-            "SELECT e.sentence FROM headword_sentences e "
-            f"WHERE e.headword = ? AND e.source <> {SENTENCE_SOURCE}{self.scoped} "
-            "ORDER BY e.sentence LIMIT ?",
-            (key, EXAMPLE_LIMIT + 1),
-        ):
-            entry.sentences[row["sentence"]] = None
+        # Prefer sentences with the headword as a word over those with it as a morpheme.
+        for source in (TOKEN_SOURCE, TIER_SOURCE):
+            if len(entry.sentences) <= EXAMPLE_LIMIT:
+                entry.sentences.update(
+                    (row["sentence"], None)
+                    for row in self.connection.execute(
+                        "SELECT e.sentence FROM headword_sentences e "
+                        f"WHERE e.headword = ? AND e.source & {source}{self.scoped} "
+                        "ORDER BY e.sentence LIMIT ?",
+                        (key, EXAMPLE_LIMIT + 1),
+                    )
+                )
         return entry
 
     def _glosses(self, key: int, entry: _Entry) -> list[tuple[str, str]]:

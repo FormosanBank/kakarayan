@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from api.layout import WORDS
+
 
 class BenchmarkError(RuntimeError):
     """Raised when the benchmark input or a measured response is invalid."""
@@ -144,18 +146,13 @@ def sample_requests(
         sentence_ids = [
             row[0]
             for row in connection.execute(
-                """
-                SELECT id FROM (
-                  SELECT id,
-                         ROW_NUMBER() OVER (PARTITION BY corpus_id, segmented ORDER BY id) AS rank,
-                         COUNT(*) OVER (PARTITION BY corpus_id, segmented) AS total
-                  FROM (
-                    SELECT s.id, t.corpus_id,
-                           EXISTS (SELECT 1 FROM words w WHERE w.parent_id = s.id) AS segmented
-                    FROM sentences s JOIN texts t ON t.id = s.parent_id
-                  )
+                f"""
+                SELECT 'sentence_' || lower(hex(hash)) FROM (
+                  SELECT s.hash, ROW_NUMBER() OVER kind AS rank,
+                         COUNT(*) OVER (PARTITION BY c.corpus_id, s.evidence & {WORDS}) AS total
+                  FROM sentence_data s JOIN scopes c ON c.key = s.scope
+                  WINDOW kind AS (PARTITION BY c.corpus_id, s.evidence & {WORDS} ORDER BY s.key)
                 ) WHERE (rank - 1) % MAX(1, total / ?) = 0
-                ORDER BY id
                 """,
                 (per_corpus // 2,),
             )
@@ -183,6 +180,19 @@ def sample_requests(
             WHERE rank = 1 ORDER BY l.language_id, r.xml_lang
             """
         ).fetchall()
+        # Ordinary words too. A few frequent ones say little about what people look up.
+        step = max(1, connection.execute("SELECT MAX(key) FROM headwords").fetchone()[0] // 150)
+        terms += connection.execute(
+            "SELECT l.language_id, h.headword FROM headwords h "
+            "JOIN languages l ON l.key = h.language WHERE h.key % ? = 0",
+            (step,),
+        ).fetchall()
+        reverse_terms += connection.execute(
+            "SELECT l.language_id, g.xml_lang, substr(MIN(g.value), 1, 40) "
+            "FROM headword_glosses g JOIN headwords h ON h.key = g.headword "
+            "JOIN languages l ON l.key = h.language WHERE h.key % ? = 0 GROUP BY h.key",
+            (step,),
+        ).fetchall()
     finally:
         connection.close()
     requests: list[tuple[str, dict[str, object]]] = [
@@ -200,20 +210,37 @@ def sample_requests(
             "direction": "translation",
             "translation_language": xml_lang,
         }
-        requests.append((f"{prefix}/dictionary", {**query, "match": "exact"}))
+        requests.append((f"{prefix}/dictionary", {**query, "match": "contains"}))
         requests.append((f"{prefix}/concordance", {**query, "match": "contains"}))
     return requests
 
 
-def check_requests(base_url: str, requests: list[tuple[str, dict[str, object]]]) -> list[str]:
-    """Return the failures among sampled requests; any non-200 is a contract break."""
+def check_requests(
+    base_url: str, requests: list[tuple[str, dict[str, object]]], limits: dict[str, Any]
+) -> dict[str, Any]:
+    """Ask each sampled question once. Any non-200 breaks the contract."""
     failures = []
+    timings = []
     for path, parameters in requests:
         try:
-            _request(base_url, path, parameters)
+            timings.append(_request(base_url, path, parameters)[0])
         except BenchmarkError as error:
             failures.append(str(error)[:500])
-    return failures
+    measured = (
+        {
+            "p50_ms": round(statistics.median(timings), 3),
+            "p95_ms": round(_percentile(timings, 0.95), 3),
+            "slowest_ms": round(max(timings), 3),
+        }
+        if timings
+        else {}
+    )
+    failures.extend(
+        f"sampled {name} {measured[name]} exceeds {limits[f'maximum_{name}']}"
+        for name in measured
+        if measured[name] > limits.get(f"maximum_{name}", math.inf)
+    )
+    return {"requests": len(requests), **measured, "failures": failures[:50]}
 
 
 def run(
@@ -240,7 +267,7 @@ def run(
     if not isinstance(cases, list) or not cases:
         raise BenchmarkError("The benchmark specification has no cases")
     sampled = sample_requests(sample_database, release_id) if sample_database else []
-    sample_failures = check_requests(base_url, sampled)
+    sample = check_requests(base_url, sampled, specification.get("sample", {}))
 
     results = []
     documents: dict[str, dict[str, Any]] = {}
@@ -277,8 +304,8 @@ def run(
         "runtime": {"python": platform.python_version(), "platform": platform.platform()},
         "samples_per_case": samples,
         "warmups_per_case": warmups,
-        "passed": not sample_failures and all(result["passed"] for result in results),
-        "contract_sample": {"requests": len(sampled), "failures": sample_failures[:50]},
+        "passed": not sample["failures"] and all(result["passed"] for result in results),
+        "sample": sample,
         "cases": results,
     }
 
