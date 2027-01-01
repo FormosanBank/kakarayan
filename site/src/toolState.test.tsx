@@ -1,3 +1,5 @@
+import {useLayoutEffect} from "react";
+import {createRoot} from "react-dom/client";
 import {act, cleanup, fireEvent, render, screen} from "@testing-library/react";
 
 import {concordance, datasetPreview} from "./apiClient";
@@ -121,4 +123,32 @@ it("does not search while the visitor is still typing a new query", async () => 
   fireEvent.change(screen.getByLabelText("Amis word or phrase"), {target: {value: "li"}});
   await tick();
   expect(concordance).not.toHaveBeenCalled();
+});
+
+it("keeps results that arrive while the site data is refreshing", async () => {
+  vi.useRealTimers();
+  window.history.replaceState(null, "", "/kakarayan/lookup?type=sentences&language=lang_amis&q=lima");
+  const page = {release_id: data.meta.release_id, items: [], next_cursor: null};
+  let finish: (value: typeof page) => void = () => undefined;
+  vi.mocked(concordance).mockResolvedValue(page).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const refreshed = {...data};
+  // Answers after the refreshed data is on screen but before React runs that render's effects.
+  function Tool({current}: {current: typeof data}) {
+    useLayoutEffect(() => { if (current === refreshed) finish(page); }, [current]);
+    return <I18nProvider><RoutingProvider><SearchTool data={current} kind="sentences" draftRef={{current: ""}} /></RoutingProvider></I18nProvider>;
+  }
+  // act() would run effects at once and hide the order a browser has.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  const root = createRoot(document.createElement("div"));
+  try {
+    root.render(<Tool current={data} />);
+    await vi.waitFor(() => expect(concordance).toHaveBeenCalledTimes(1));
+    root.render(<Tool current={refreshed} />);
+    await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("mode")).toBe("contains"));
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    expect(concordance).toHaveBeenCalledTimes(1);
+  } finally {
+    root.unmount();
+    vi.unstubAllGlobals();
+  }
 });

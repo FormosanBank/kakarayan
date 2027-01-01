@@ -92,6 +92,8 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
   const previewSnapshot = useRef(previewState);
   const retryLevels = useRef<DatasetLevel[] | null>(null);
   useEffect(() => {
+    // Refreshed site data is not a navigation and must not undo a selection.
+    if (currentParams.current === urlParams) return;
     currentParams.current = urlParams;
     const key = datasetScopeToUrl(urlScope).toString();
     if (acceptedScope.current === key) return;
