@@ -24,14 +24,14 @@ runs:
       env:
         SOURCE_COMMIT: ${{ inputs.source_commit }}
       run: |
-        # Only what the publisher reads. The rest of the repository is about 40% of its size.
+        # Write only what the publisher reads. A filtered fetch would be slower: GitHub packs it on demand.
         git init -q build/formosanbank
         git -C build/formosanbank sparse-checkout set --no-cone \
           '/*.csv' '/*.json' '/Orthographies/ConversionTables/' \
           '/Corpora/*/README.md' '/Corpora/*/XML/'
         git -C build/formosanbank remote add origin \
           https://github.com/FormosanBank/FormosanBank.git
-        git -C build/formosanbank fetch --depth=1 --filter=blob:none origin "$SOURCE_COMMIT"
+        git -C build/formosanbank fetch --depth=1 origin "$SOURCE_COMMIT"
         git -C build/formosanbank checkout --detach FETCH_HEAD
 
     - name: Download immutable publication inputs
