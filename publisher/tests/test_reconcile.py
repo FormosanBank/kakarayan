@@ -84,12 +84,16 @@ def test_semantic_digest_covers_late_changes_and_preserved_null_lookalikes():
         row.update(
             id=f"text_{index}", citation=[None, "", r"\N", r"\\N", "父親,\n=word"][index % 5]
         )
-    encoded = [{column: delimited_cell(value) for column, value in row.items()} for row in rows]
-    original = _scan("texts", rows)
+
+    def values(items):
+        return [list(row.values()) for row in items]
+
+    encoded = [[delimited_cell(value) for value in row] for row in values(rows)]
+    original = _scan("texts", values(rows))
     assert _scan("texts", encoded, delimited=True) == original
     copied = json.loads(json.dumps(rows))
     copied[99]["citation"] = "changed after the first sample"
-    changed = _scan("texts", copied)
+    changed = _scan("texts", values(copied))
     assert changed[0] == original[0]
     assert changed[1] != original[1]
 
