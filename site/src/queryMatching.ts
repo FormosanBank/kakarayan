@@ -1,4 +1,5 @@
 import type {MatchMode} from "./types";
+import characterVariants from "../../api/character_variants.json";
 import caseFold from "./caseFold.json";
 
 const WORD_CHARACTER = /[\p{L}\p{M}\p{N}]/u;
@@ -6,16 +7,17 @@ const SPACELESS_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]
 const EDGE_PUNCTUATION = /^[\s!"#$%&()*+,\-./:;<=>?@[\]\\^_`{|}~…—–“”‘’„‚«»「」『』，。！？、；：（）〈〉《》【】]+|[\s!"#$%&()*+,\-./:;<=>?@[\]\\^_`{|}~…—–“”‘’„‚«»「」『』，。！？、；：（）〈〉《》【】]+$/gu;
 // Python's Unicode casefold exceptions to lowercase, generated with Python 3.13.
 const CASE_FOLD: Readonly<Record<string, string>> = caseFold;
-// The same marks as api/search.py: phones type a curly one for the apostrophe key.
-const APOSTROPHES = /[’‘ʼʻ＇]/gu;
+const VARIANTS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(characterVariants).flatMap(([character, variants]) => Array.from(variants, (variant) => [variant, character])),
+);
 const SEGMENTS = new Intl.Segmenter("und", {granularity: "grapheme"});
 
 function normalizedWithOffsets(text: string) {
   let value = "";
   const offsets: Array<{start: number; end: number}> = [];
   for (const {segment, index} of SEGMENTS.segment(text)) {
-    const folded = Array.from(segment.normalize("NFC").replace(APOSTROPHES, "'"),
-      (character) => CASE_FOLD[character] ?? character.toLowerCase()).join("");
+    const folded = Array.from(segment.normalize("NFC"),
+      (character) => VARIANTS[character] ?? CASE_FOLD[character] ?? character.toLowerCase()).join("");
     for (const character of folded) {
       const end = index + segment.length;
       if (/\s/u.test(character)) {

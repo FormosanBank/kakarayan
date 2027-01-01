@@ -14,7 +14,8 @@
     {"input": "虛構測試句", "normalized": "虛構測試句"},
     {"input": "MiXeD Case", "normalized": "mixed case"},
     {"input": "", "normalized": ""},
-    {"input": "I don’t know.", "normalized": "i don't know"}
+    {"input": "I don’t know.", "normalized": "i don't know"},
+    {"input": "臺灣", "normalized": "台灣"}
   ],
   "matches": [
     {"value": "fangcalay", "query": "FANGCALAY", "mode": "exact", "surface": true, "matches": true},
@@ -28,7 +29,9 @@
     {"value": "mafana", "query": "mafana’", "mode": "exact", "surface": true, "matches": false},
     {"value": "'oca", "query": "‘oca", "mode": "prefix", "surface": true, "matches": true},
     {"value": "I don’t know", "query": "don't", "mode": "contains", "surface": false, "matches": true},
-    {"value": "I don't know", "query": "don’t", "mode": "contains", "surface": false, "matches": true}
+    {"value": "I don't know", "query": "don’t", "mode": "contains", "surface": false, "matches": true},
+    {"value": "台灣的山裏", "query": "臺灣的山裡", "mode": "exact", "surface": false, "matches": true},
+    {"value": "妳", "query": "你", "mode": "exact", "surface": false, "matches": false}
   ],
   "highlights": [
     {"value": "He saw a\u00a0deer   there.", "query": "a deer there", "selected": ["a\u00a0deer   there"]},
@@ -40,7 +43,8 @@
     {"value": "ı", "query": "i", "selected": []},
     {"value": "ß", "query": "s", "selected": ["ß"]},
     {"value": "Nga'ay ho", "query": "nga’ay", "selected": ["Nga'ay"]},
-    {"value": "I don’t know", "query": "don't", "selected": ["don’t"]}
+    {"value": "I don’t know", "query": "don't", "selected": ["don’t"]},
+    {"value": "我住在臺灣", "query": "台灣", "selected": ["臺灣"]}
   ],
   "api": [
     {

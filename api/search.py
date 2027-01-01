@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
+from pathlib import Path
 from typing import Literal
 
 MatchMode = Literal["exact", "prefix", "contains"]
@@ -18,12 +20,21 @@ _EDGE_PUNCTUATION = "".join(
 # "-an", "=ku", "<um>", and "*" are part of how a linguist writes the form.
 _SENTENCE_PUNCTUATION = ' \t\n\r.,;:!?^"()[]…“”„«»「」『』，。！？、；：（）〈〉《》【】'
 _WINDOW_CHARS = 2048
-# Phones type a curly mark for the apostrophe key. FormosanBank writes the straight one.
-_APOSTROPHES = str.maketrans(dict.fromkeys("’‘ʼʻ＇", "'"))
+# Other ways to write the same character: the curly apostrophes that phones type, and Chinese
+# forms such as 臺 and 台. The site reads the same file to highlight matches.
+_VARIANTS = str.maketrans(
+    {
+        variant: character
+        for character, variants in json.loads(
+            Path(__file__).with_name("character_variants.json").read_bytes()
+        ).items()
+        for variant in variants
+    }
+)
 
 
 def _fold(value: str) -> str:
-    return (value if value.isascii() else value.translate(_APOSTROPHES)).casefold()
+    return (value if value.isascii() else value.translate(_VARIANTS)).casefold()
 
 
 def normalize_surface(value: str | None) -> str:
@@ -35,7 +46,7 @@ def normalize_surface(value: str | None) -> str:
 
 def normalize_surface_query(value: str) -> str:
     """Normalize a typed form, where a curly mark at either end is a letter and not a quote."""
-    return normalize_surface(value.translate(_APOSTROPHES))
+    return normalize_surface(value.translate(_VARIANTS))
 
 
 def spelling(value: str) -> str:
