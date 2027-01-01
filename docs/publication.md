@@ -42,8 +42,9 @@ Configured once by an administrator:
 - one Chromium contract and accessibility journey;
 - dependency review.
 
-On `main` it keeps the tested API image as an artifact for 90 days. The scheduled weekly run
-adds Firefox, WebKit, mobile, and the constrained performance profile.
+On `main` it keeps the tested API image as an artifact for 90 days. Every run covers
+Chromium, mobile, Firefox, and WebKit. The scheduled weekly run adds the constrained performance
+profile.
 
 ## Release
 

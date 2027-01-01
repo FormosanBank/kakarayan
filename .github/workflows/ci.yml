@@ -170,23 +170,10 @@ jobs:
           uv run python -m publisher.verify_site --site site/dist
 
       - name: Install browser engines
-        working-directory: site
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            npx playwright install --with-deps chromium firefox webkit
-          else
-            npx playwright install --with-deps chromium
-          fi
+        run: npm --prefix site exec -- playwright install --with-deps chromium firefox webkit
 
-      - name: Run browser journey and accessibility checks
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            npm --prefix site run test:e2e
-          else
-            npm --prefix site run test:e2e -- --project=desktop-chromium
-          fi
+      - name: Run browser journey and accessibility checks in every engine
+        run: npm --prefix site run test:e2e
 
       - name: Retain browser reports and failure traces
         if: always()
