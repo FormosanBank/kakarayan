@@ -6,22 +6,26 @@ import hashlib
 import json
 import re
 import shutil
+from collections.abc import Callable, Mapping
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any, cast
 
+from api.release import open_release
 from publisher.archive import directory_entries, write_zip
 from publisher.cldf_export import write_cldf_package
 from publisher.format_aligned import write_aligned_package
 from publisher.format_tabular import (
+    JSONL_ROWS_PER_PART,
     data_dictionary,
+    jsonl_partitions,
     write_audio_manifest,
-    write_hierarchical_jsonl,
+    write_jsonl_partition,
     write_parquet,
     write_plain_text,
 )
-from publisher.profiling import StageProfile
-from publisher.release_db import open_release
+from publisher.profiling import PARALLEL_BYTES, StageProfile
 
 
 def _bytes(value: object) -> bytes:
@@ -132,6 +136,19 @@ def _package_core_tables(output: Path, metadata: list[tuple[str, Path]]) -> None
     shutil.rmtree(tables)
 
 
+def _package_parquet(
+    database: Path, prepared: Path, release_id: str, metadata: list[tuple[str, Path]]
+) -> dict[str, object]:
+    schemas = write_parquet(database, prepared / "parquet", release_id)
+    _package_directory(prepared / "parquet", prepared / "parquet-tables.zip", metadata)
+    return schemas
+
+
+def _package_text(database: Path, prepared: Path, metadata: list[tuple[str, Path]]) -> None:
+    write_plain_text(database, prepared / "text")
+    _package_directory(prepared / "text", prepared / "text-exports.zip", metadata)
+
+
 def _package_directory(
     root: Path,
     destination: Path,
@@ -178,11 +195,11 @@ def build_prepared_formats(
     rights: dict[str, object],
     compact_release: bool = False,
     profile: StageProfile | None = None,
-) -> tuple[dict[str, list[str]], dict[str, object]]:
+    extra_jobs: Mapping[str, Callable[[], Any]] | None = None,
+) -> tuple[dict[str, list[str]], dict[str, object], dict[str, Any]]:
+    """Build every prepared package, with the caller's own jobs in the same process pool."""
     prepared = output / "prepared"
     profile = profile or StageProfile()
-    parquet = prepared / "parquet"
-    text = prepared / "text"
     prepared.mkdir(parents=True, exist_ok=True)
 
     dictionary = data_dictionary()
@@ -208,43 +225,43 @@ def build_prepared_formats(
         ("rights.json", prepared / "rights.json"),
     ]
 
-    _package_core_tables(output, package_metadata)
-    profile.mark("csv_compression")
-    arrow_schemas = write_parquet(database, parquet, release_id)
-    _package_directory(parquet, prepared / "parquet-tables.zip", package_metadata)
-    profile.mark("parquet")
-    jsonl_manifest = write_hierarchical_jsonl(
-        database,
-        prepared / "jsonl",
-        release_id,
-        package_metadata=package_metadata,
-    )
+    jobs: dict[str, Callable[[], Any]] = {
+        "cldf": partial(
+            write_cldf_package,
+            database,
+            prepared / "formosanbank-cldf.zip",
+            release_id=release_id,
+            source_commit=source_commit,
+            rights=rights,
+        ),
+        "csv": partial(_package_core_tables, output, package_metadata),
+        "alignment": partial(
+            write_aligned_package, database, prepared / "time-aligned.zip", release_id, rights
+        ),
+        "parquet": partial(_package_parquet, database, prepared, release_id, package_metadata),
+        "text": partial(_package_text, database, prepared, package_metadata),
+        "audio_manifest": partial(write_audio_manifest, database, prepared / "audio-manifest.tsv"),
+        **(extra_jobs or {}),
+    }
+    partitions = jsonl_partitions(database)
+    for partition in partitions:
+        jobs["jsonl:" + ":".join(partition[:2])] = partial(
+            write_jsonl_partition, database, prepared / "jsonl", partition, package_metadata
+        )
+    results = profile.run(jobs, parallel=database.stat().st_size > PARALLEL_BYTES)
+    jsonl_manifest = {
+        "release_id": release_id,
+        "record_unit": "hierarchical sentence",
+        "rows_per_part": JSONL_ROWS_PER_PART,
+        "partitions": [results["jsonl:" + ":".join(partition[:2])] for partition in partitions],
+    }
     (prepared / "jsonl-manifest.json").write_bytes(_bytes(jsonl_manifest))
     _package_directory(
-        prepared / "jsonl",
-        prepared / "hierarchical-jsonl.zip",
-        package_metadata,
-        compress=False,
+        prepared / "jsonl", prepared / "hierarchical-jsonl.zip", package_metadata, compress=False
     )
-    profile.mark("hierarchical_jsonl")
-    write_plain_text(database, text)
-    _package_directory(text, prepared / "text-exports.zip", package_metadata)
-    write_audio_manifest(database, prepared / "audio-manifest.tsv")
-    profile.mark("text_and_audio_manifests")
-    cldf_counts = write_cldf_package(
-        database,
-        prepared / "formosanbank-cldf.zip",
-        release_id=release_id,
-        source_commit=source_commit,
-        rights=rights,
-    )
-    aligned_counts = write_aligned_package(
-        database,
-        prepared / "time-aligned.zip",
-        release_id,
-        rights,
-    )
-    profile.mark("cldf_and_alignment")
+    profile.mark("jsonl_package")
+    arrow_schemas = results["parquet"]
+    cldf_counts, aligned_counts = results["cldf"], results["alignment"]
 
     (prepared / "arrow-schema.json").write_bytes(_bytes(arrow_schemas))
     (prepared / "sqlite-schema.sql").write_text(
@@ -283,8 +300,9 @@ def build_prepared_formats(
     for path in prepared.rglob("*"):
         if path.is_file():
             assignments.setdefault(path.relative_to(output).as_posix(), all_rights_ids)
-    return assignments, {
+    summary: dict[str, object] = {
         "cldf": cldf_counts,
         "aligned": aligned_counts,
         "canonical_packages": sum(path.startswith("prepared/canonical/") for path in assignments),
     }
+    return assignments, summary, {name: results[name] for name in extra_jobs or {}}

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from api.errors import ApiError
 from api.limits import DATASET_EXPORT_MAX_BYTES
-from api.store import QueryBudget
+from api.pool import QueryBudget
 
 
 @dataclass

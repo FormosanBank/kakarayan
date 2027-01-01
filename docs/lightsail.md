@@ -56,7 +56,7 @@ by 10001.
    cp .env.example .env
    mkdir -p data && sudo chown 10001:10001 data
    ```
-   Set `KAKARAYAN_HOSTNAME` in `.env`. Keep the 2 GiB host defaults.
+   Set `KAKARAYAN_HOSTNAME` in `.env`.
 6. Install the deploy key (below), then run the Release workflow.
 
 ## Deploy key
@@ -99,10 +99,11 @@ Delete the local key files after storing them.
 2. Checks out that commit and pins `KAKARAYAN_API_IMAGE` in `.env`.
 3. Downloads, verifies, and atomically selects the release generation while the old
    container keeps serving its own files.
-4. Restarts the API and waits until `/readyz` reports the release and image commit.
+4. Restarts the API and waits until `/readyz` reports the release and image commit. Caddy
+   holds requests during the restart. The new API also serves the previous generation.
 5. Runs a dictionary query, a sentence search, and a sentence detail request.
-6. Removes every data generation except `current` and `previous`. A failure here only prints
-   a warning.
+6. Removes every data generation except `current` and `previous`, and every API image except
+   the deployed and prior ones. A failure here only prints a warning.
 
 If any step after the first change fails, it restores the previous checkout, `.env`, data
 generation, and containers. The same command works from an SSH session on the host:
@@ -113,23 +114,7 @@ generation, and containers. The same command works from an SSH session on the ho
 ```
 
 The image is read from stdin only when it is not already loaded. Activation needs free disk
-for the compressed and expanded database plus 256 MiB. The current corpus needs about 10 GB.
-
-## First deploy from the flat layout
-
-Hosts deployed before October 2026 serve `data/formosanbank.sqlite` and
-`data/active-release.json` from image `kakarayan-api:lightsail`. The first `deploy.sh` run
-leaves those files and that image in place, activates `data/current`, and switches to the
-pinned image. If the deploy fails, rollback restores the old checkout and `.env`, so the old
-container keeps serving them.
-
-After the new release has served cleanly for a week, remove them:
-
-```bash
-cd /opt/kakarayan/deploy/lightsail
-sudo rm data/formosanbank.sqlite data/active-release.json
-docker image rm kakarayan-api:lightsail
-```
+for the expanded database plus 256 MiB, which is about 2.6 GB for the current corpus.
 
 ## Operations
 
@@ -146,7 +131,8 @@ bounds. Logs exclude client IPs, query text, recordings, and model input, so the
 unique people. Both containers rotate three 10 MB log files.
 
 Keep one API worker. Rate and concurrency limits are process-local. Watch memory, swap,
-disk, latency, and 429/503/504 counts before changing limits in `.env`. The **Monitor**
+disk, latency, and 429/503/504 counts before changing limits in `api/limits.py` or memory in
+`compose.yaml`. `.env` holds only the hostname, image, CORS origins, and keep-alive URLs. The **Monitor**
 workflow checks the public API every 30 minutes and opens an issue when it fails.
 
 ## Rollback

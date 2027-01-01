@@ -1,8 +1,7 @@
 import {createContext, useCallback, useEffect, useState, type Dispatch, type SetStateAction} from "react";
 
-import {apiBaseUrl, checkApiRelease} from "./apiClient";
+import {apiBaseUrl, checkApiRelease, OutdatedReleaseError, RELEASE_RETIRED_EVENT} from "./apiClient";
 import contract from "../../api/contract.json";
-import {StaticEnvelope} from "../node_modules/.cache/kakarayan-contracts/validators.cjs";
 import type {AppData, ApiEnvelope, Corpus, Language, Meta, OptionalResource, RightsCatalog} from "./types";
 
 const base = import.meta.env.BASE_URL;
@@ -38,11 +37,26 @@ async function json(url: string, signal?: AbortSignal, timeoutMs = 8_000): Promi
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Every deploy validates these files against their schemas. The browser only checks that it
+// received the expected document, because the complete validators outweigh the whole app.
+function isEnvelope<T>(value: unknown, endpoint: string): value is ApiEnvelope<T> {
+  if (!isRecord(value) || value.endpoint !== endpoint || typeof value.release_id !== "string") return false;
+  if (!isRecord(value.source) || typeof value.source.commit !== "string") return false;
+  if (!isRecord(value.kakarayan) || typeof value.kakarayan.commit !== "string") return false;
+  return endpoint === "languages" || endpoint === "corpora"
+    ? Array.isArray(value.data) && value.data.every((item) => isRecord(item) &&
+      typeof item.id === "string" && typeof item.name === "string" && isRecord(item.translation_languages))
+    : isRecord(value.data);
+}
+
 async function apiEnvelope<T>(url: string, signal?: AbortSignal, timeoutMs?: number): Promise<ApiEnvelope<T>> {
   const envelope = await json(url, signal, timeoutMs);
-  const expected = url.split("/").pop()?.replace(/\.json$/u, "");
-  if (!StaticEnvelope<T>(envelope) || envelope.endpoint !== expected ||
-    envelope.read_model_version !== contract.read_model_version) {
+  const expected = url.split("/").pop()?.replace(/\.json$/u, "") ?? "";
+  if (!isEnvelope<T>(envelope, expected) || envelope.read_model_version !== contract.read_model_version) {
     throw new Error(`Invalid static API envelope: ${url}`);
   }
   return envelope;
@@ -155,17 +169,19 @@ export function useAppData() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const retry = async () => {
       let error = "";
+      let outdated = false;
       let imageCommit: string | null = null;
       try {
         const ready = await checkApiRelease(releaseId, controller.signal);
         imageCommit = ready.image_commit ?? null;
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause);
+        outdated = cause instanceof OutdatedReleaseError;
       }
       if (controller.signal.aborted) return;
       setState((current) => {
         if (!current.data || current.data.meta.release_id !== releaseId) return current;
-        return {...current, data: {...current.data, query: {baseUrl: apiBaseUrl, available: !error, error, imageCommit}}};
+        return {...current, data: {...current.data, query: {baseUrl: apiBaseUrl, available: !error, error, outdated, imageCommit}}};
       });
       if (error) timer = setTimeout(retry, 15_000 + Math.floor(Math.random() * 1_000));
     };
@@ -175,6 +191,14 @@ export function useAppData() {
       if (timer !== undefined) clearTimeout(timer);
     };
   }, [queryAvailable, releaseId]);
+  useEffect(() => {
+    // A tab left open across two releases asks again, which reports it as outdated.
+    const recheck = () => setState((current) => current.data
+      ? {...current, data: {...current.data, query: {...current.data.query, available: false}}}
+      : current);
+    window.addEventListener(RELEASE_RETIRED_EVENT, recheck);
+    return () => window.removeEventListener(RELEASE_RETIRED_EVENT, recheck);
+  }, []);
   const retryResource = useCallback((resource: OptionalResource) => {
     setState((current) => current.data ? {...current, data: {...current.data,
       resources: {...current.data.resources, [resource]: {status: "loading", error: ""}},

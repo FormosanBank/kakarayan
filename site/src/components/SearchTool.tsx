@@ -1,11 +1,12 @@
-import {useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent} from "react";
+import {useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject} from "react";
 
-import {concordance, dictionary, translationLanguages} from "../apiClient";
+import {concordance, dictionary} from "../apiClient";
 import {apiErrorMessage, isAbortError} from "../apiErrors";
 import {useI18n} from "../i18n";
+import {rememberLanguage, startingLanguage} from "../preferredLanguage";
 import {useSearchParams} from "../routing";
 import {cardFromDictionaryEntry, cardFromRecord, deckErrorMessage, saveCard} from "../study";
-import {translationLanguageName} from "../translationLanguages";
+import {availableTranslation, translationCounts, translationLanguageName} from "../translationLanguages";
 import type {
   AppData,
   DictionaryEntry,
@@ -18,7 +19,7 @@ import type {
 import {CandidateGroups} from "./CandidateGroups";
 import {Diagnostics} from "./Diagnostics";
 import {LoadingState} from "./LoadingState";
-import {SearchResultCard} from "./SearchResultCard";
+import {LinkedRecord, SearchResultCard} from "./SearchResultCard";
 
 export type LookupKind = "dictionary" | "sentences";
 // Matches the query box limit, so a shared link cannot preload a longer query.
@@ -40,9 +41,8 @@ function scopeKey(params: URLSearchParams): string {
 export function SearchTool({
   data,
   kind,
+  draftRef,
   learner = false,
-  initialQuery,
-  autoSearch = false,
   selectedLanguageId,
   selectedDialect,
   onPractice,
@@ -51,8 +51,8 @@ export function SearchTool({
   data: AppData;
   kind: LookupKind;
   learner?: boolean;
-  initialQuery?: string;
-  autoSearch?: boolean;
+  /** Holds the typed query, so switching lookup type does not lose it. */
+  draftRef: RefObject<string>;
   selectedLanguageId?: string;
   selectedDialect?: string;
   onPractice?: (record: SearchRecord, targetLanguage: string) => void;
@@ -61,15 +61,12 @@ export function SearchTool({
   const {dialectName, languageName, locale, number, t, tx} = useI18n();
   const [params, setParams] = useSearchParams();
   const radioName = useId();
-  const amis = data.languages.find((language) => language.name === "Amis");
-  const [query, setQuery] = useState((initialQuery ?? params.get("q") ?? "").slice(0, MAX_QUERY_LENGTH));
-  const [languageId, setLanguageId] = useState(
-    selectedLanguageId ?? data.languages.find((item) => item.id === params.get("language"))?.id ?? amis?.id ?? data.languages[0]?.id ?? "",
-  );
+  const [query, setQuery] = useState((params.get("q") ?? "").slice(0, MAX_QUERY_LENGTH));
+  const [languageId, setLanguageId] = useState(selectedLanguageId ?? startingLanguage(data, params.get("language")));
   const [corpusId, setCorpusId] = useState(data.corpora.find((item) => item.id === params.get("corpus") && item.languages.includes(languageId))?.id ?? "");
   const [dialect, setDialect] = useState(selectedDialect ?? data.languages.find((item) => item.id === languageId)?.dialects.find((value) => value === params.get("dialect")) ?? "");
-  const [direction, setDirection] = useState<SearchDirection>(
-    !autoSearch && params.get("direction") === "translation" ? "translation" : "formosan",
+  const [chosenDirection, setDirection] = useState<SearchDirection>(
+    params.get("direction") === "translation" ? "translation" : "formosan",
   );
   const requestedMode = params.get("mode");
   const [match, setMatch] = useState<MatchMode>(
@@ -78,11 +75,13 @@ export function SearchTool({
   const [requirements, setRequirements] = useState<TierRequirement[]>(
     REQUIREMENTS.filter((value) => params.getAll("require").includes(value)),
   );
-  const [targets, setTargets] = useState<Array<{xml_lang: string; records: number}>>([]);
-  const [targetsLoading, setTargetsLoading] = useState(true);
-  const [targetsError, setTargetsError] = useState("");
-  const [targetAttempt, setTargetAttempt] = useState(0);
-  const [translationLanguage, setTranslationLanguage] = useState(params.get("target") ?? "eng");
+  const [chosenTranslation, setTranslationLanguage] = useState(params.get("target") ?? "eng");
+  const translations = useMemo(() => translationCounts(data, languageId, corpusId), [data, languageId, corpusId]);
+  const targets = Object.keys(translations);
+  const translationLanguage = useMemo(
+    () => availableTranslation(translations, chosenTranslation, locale), [translations, chosenTranslation, locale],
+  );
+  const direction = targets.length ? chosenDirection : "formosan";
   const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
   const [sentences, setSentences] = useState<SentenceSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -92,15 +91,14 @@ export function SearchTool({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const controller = useRef<AbortController | null>(null);
-  const initialSearchStarted = useRef(false);
+  // A link, a reload, and browser history all show their results without another click.
+  const urlSearchRef = useRef(Boolean(params.get("q")));
   const acceptedParams = useRef(scopeKey(params));
 
   const selectedLanguage = data.languages.find((language) => language.id === languageId);
   const selectedTranslationLanguage = translationLanguageName(translationLanguage, locale);
-  const resultTranslationLanguage = translationLanguage;
-  const translationSearchReady = !targetsLoading && !targetsError && (
-    direction === "formosan" || targets.some((target) => target.xml_lang === translationLanguage)
-  );
+  const linkedRecord = kind === "sentences" ? params.get("record") : null;
+  const canSearch = Boolean(query.trim() && languageId && !data.query.error);
   const searchLanguageValue = direction === "formosan"
     ? "formosan"
     : `translation:${translationLanguage}`;
@@ -125,6 +123,7 @@ export function SearchTool({
   const resetResults = useCallback(() => {
     controller.current?.abort();
     controller.current = null;
+    urlSearchRef.current = false;
     setDictionaryEntries([]);
     setSentences([]);
     setCursor(null);
@@ -133,14 +132,14 @@ export function SearchTool({
     setLoadingMode(null);
     setError("");
     setNotice("");
-  }, []);
+  }, [setNotice]);
 
   useEffect(() => {
     const encoded = scopeKey(params);
     if (acceptedParams.current === encoded) return;
     acceptedParams.current = encoded;
     resetResults();
-    const id = selectedLanguageId ?? data.languages.find((item) => item.id === params.get("language"))?.id ?? amis?.id ?? data.languages[0]?.id ?? "";
+    const id = selectedLanguageId ?? startingLanguage(data, params.get("language"));
     const language = data.languages.find((item) => item.id === id);
     setLanguageId(id);
     setCorpusId(data.corpora.find((item) => item.id === params.get("corpus") && item.languages.includes(id))?.id ?? "");
@@ -150,41 +149,14 @@ export function SearchTool({
     setTranslationLanguage(params.get("target") ?? "eng");
     setMatch(MATCH_MODES.find((value) => value === params.get("mode")) ?? (kind === "sentences" ? "contains" : "exact"));
     setRequirements(REQUIREMENTS.filter((value) => params.getAll("require").includes(value)));
-    setTargetsLoading(true);
-    setTargetsError("");
-  }, [params, data.languages, data.corpora, amis?.id, kind, selectedLanguageId, selectedDialect, resetResults]);
-
-  useEffect(() => {
-    if (!languageId || !data.query.available) return;
-    const next = new AbortController();
-    translationLanguages(data.meta.release_id, languageId, corpusId, next.signal).then(
-      (values) => {
-        if (next.signal.aborted) return;
-        setTargets(values);
-        setTargetsError("");
-        setTargetsLoading(false);
-        const available = new Set(values.map((item) => item.xml_lang));
-        setTranslationLanguage((current) => {
-          if (available.has(current)) return current;
-          const preferred = locale === "zh-Hant" ? "zho" : "eng";
-          return available.has(preferred) ? preferred : values[0]?.xml_lang ?? "";
-        });
-        if (values.length === 0) setDirection("formosan");
-      },
-      (cause: unknown) => {
-        if (next.signal.aborted) return;
-        setTargetsLoading(false);
-        setTargetsError(apiErrorMessage(cause, tx));
-      },
-    );
-    return () => next.abort();
-  }, [corpusId, data.meta.release_id, data.query.available, languageId, locale, targetAttempt, tx]);
+    urlSearchRef.current = Boolean(params.get("q"));
+  }, [params, data, kind, selectedLanguageId, selectedDialect, resetResults]);
 
   useEffect(() => () => controller.current?.abort(), []);
 
   const run = useCallback(
-    async (append: boolean) => {
-      if (!query.trim() || !languageId || !data.query.available || !translationSearchReady) return;
+    async (append: boolean, fromUrl = false) => {
+      if (!canSearch) return;
       controller.current?.abort();
       const next = new AbortController();
       controller.current = next;
@@ -235,8 +207,9 @@ export function SearchTool({
             ...(dialect && {dialect}),
           });
           for (const requirement of requirements) nextParams.append("require", requirement);
+          if (fromUrl && linkedRecord) nextParams.set("record", linkedRecord);
           acceptedParams.current = scopeKey(nextParams);
-          setParams(nextParams);
+          setParams(nextParams, {replace: fromUrl});
         }
       } catch (cause) {
         if (!isAbortError(cause)) {
@@ -250,17 +223,20 @@ export function SearchTool({
       }
     },
     [
-      corpusId, cursor, data.meta.release_id, data.query.available, dialect, direction,
-      kind, languageId, match, query, requirements, setParams, translationLanguage,
-      translationSearchReady, learner, tx,
+      canSearch, corpusId, cursor, data.meta.release_id, dialect, direction, kind, languageId,
+      match, query, requirements, setParams, translationLanguage, learner, linkedRecord, tx,
     ],
   );
 
   useEffect(() => {
-    if (!autoSearch || initialSearchStarted.current || !translationSearchReady) return;
-    initialSearchStarted.current = true;
-    void run(false);
-  }, [autoSearch, run, translationSearchReady]);
+    if (!urlSearchRef.current || !canSearch) return;
+    const timer = window.setTimeout(() => {
+      urlSearchRef.current = false;
+      void run(false, true);
+    });
+    return () => window.clearTimeout(timer);
+  }, [canSearch, run]);
+  useEffect(() => { draftRef.current = query; }, [draftRef, query]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -279,10 +255,17 @@ export function SearchTool({
     setDirection("translation");
   }
 
+  function searchTranslations() {
+    const next = new URLSearchParams(params);
+    next.set("direction", "translation");
+    next.set("mode", "contains");
+    setParams(next);
+  }
+
   async function saveDictionary(entry: DictionaryEntry) {
     try {
       await saveCard(
-        cardFromDictionaryEntry(entry, data.meta.release_id, resultTranslationLanguage),
+        cardFromDictionaryEntry(entry, data.meta.release_id, translationLanguage),
       );
       setNotice(tx(`${entry.display_form} saved.`, `已儲存「${entry.display_form}」。`));
     } catch (cause) {
@@ -292,7 +275,7 @@ export function SearchTool({
 
   async function saveSentence(record: SearchRecord) {
     try {
-      await saveCard(cardFromRecord(record, data.meta.release_id, resultTranslationLanguage));
+      await saveCard(cardFromRecord(record, data.meta.release_id, translationLanguage));
       setNotice(tx("Sentence saved.", "已儲存句子。"));
     } catch (cause) {
       setNotice(deckErrorMessage(cause, tx));
@@ -303,18 +286,13 @@ export function SearchTool({
   const replacingResults = busy && loadingMode === "replace";
   return (
     <section className={`search-tool search-tool--${kind} ${learner ? "search-tool--learner" : ""}`}>
-      {!data.query.available && !data.query.error && <LoadingState compact label={tx("Connecting to corpus API", "正在連線至語料 API")} />}
-      {!data.query.available && data.query.error && (
+      {data.query.error && (
         <div className="callout callout--error">
           <p>{tx("Corpus search is temporarily unavailable.", "語料搜尋暫時無法使用。")}</p>
           <Diagnostics meta={data.meta} imageCommit={data.query.imageCommit ?? null} error={new Error(data.query.error)} />
         </div>
       )}
       <form className="search-form" onSubmit={submit}>
-        {targetsError && <div className="callout callout--error" role="alert">
-          {tx("Translation languages could not be loaded.", "無法載入翻譯語言。")}
-          <button type="button" onClick={() => setTargetAttempt((value) => value + 1)}>{tx("Retry", "重試")}</button>
-        </div>}
         <div className={`search-form__fields ${selectedLanguageId ? "search-form__fields--controlled" : ""}`}>
           {!selectedLanguageId && (
             <label className="field search-form__formosan-language">
@@ -322,11 +300,10 @@ export function SearchTool({
               <select value={languageId} onChange={(event) => {
                 if (event.target.value === languageId) return;
                 resetResults();
+                rememberLanguage(event.target.value);
                 setLanguageId(event.target.value);
                 setCorpusId("");
                 setDialect("");
-                setTargets([]);
-                setTargetsLoading(true);
               }}>
                 {data.languages.map((language) => <option key={language.id} value={language.id}>{languageName(language)}</option>)}
               </select>
@@ -335,18 +312,15 @@ export function SearchTool({
           <label className="field search-form__search-language">
             {tx("Search text language", "搜尋文字語言")}
             <select
-              disabled={targetsLoading && direction === "translation"}
               value={searchLanguageValue}
               onChange={(event) => changeSearchLanguage(event.target.value)}
             >
               <option value="formosan">
                 {selectedLanguage ? languageName(selectedLanguage) : tx("Formosan", "臺灣南島語")}
               </option>
-              {direction === "translation" && !targets.some((item) => item.xml_lang === translationLanguage) &&
-                <option value={`translation:${translationLanguage}`}>{selectedTranslationLanguage}</option>}
               {targets.map((target) => (
-                <option key={target.xml_lang} value={`translation:${target.xml_lang}`}>
-                  {translationLanguageName(target.xml_lang, locale)}
+                <option key={target} value={`translation:${target}`}>
+                  {translationLanguageName(target, locale)}
                 </option>
               ))}
             </select>
@@ -355,23 +329,17 @@ export function SearchTool({
             <label className="field search-form__result-language">
               {tx("Translations in", "翻譯語言")}
               <select
-                disabled={targetsLoading || targets.length === 0}
+                disabled={targets.length === 0}
                 value={translationLanguage}
                 onChange={(event) => {
                   resetResults();
                   setTranslationLanguage(event.target.value);
                 }}
               >
-                {targetsLoading && <option value={translationLanguage}>{tx("Loading…", "載入中…")}</option>}
-                {!targetsLoading && !targetsError && targets.length === 0 && <option value="">{tx("No translation", "沒有翻譯")}</option>}
-                {!targetsLoading && translationLanguage && !targets.some(
-                  (target) => target.xml_lang === translationLanguage,
-                ) && (
-                  <option value={translationLanguage}>{selectedTranslationLanguage}</option>
-                )}
+                {targets.length === 0 && <option value="">{tx("No translation", "沒有翻譯")}</option>}
                 {targets.map((target) => (
-                  <option key={target.xml_lang} value={target.xml_lang}>
-                    {translationLanguageName(target.xml_lang, locale)}
+                  <option key={target} value={target}>
+                    {translationLanguageName(target, locale)}
                   </option>
                 ))}
               </select>
@@ -387,7 +355,7 @@ export function SearchTool({
             }} autoComplete="off" />
           </div>
           <div className="search-form__actions">
-            <button className="button button--primary" disabled={busy || !query.trim() || !data.query.available || !translationSearchReady}>
+            <button className="button button--primary" disabled={busy || !canSearch}>
               {busy ? tx("Searching…", "搜尋中…") : t("search.submit")}
             </button>
           </div>
@@ -409,8 +377,6 @@ export function SearchTool({
                 if (event.target.value === corpusId) return;
                 resetResults();
                 setCorpusId(event.target.value);
-                setTargets([]);
-                setTargetsLoading(true);
               }}>
                 <option value="">{tx("All corpora", "所有語料庫")}</option>
                 {relevantCorpora.map((corpus) => <option key={corpus.id} value={corpus.id}>{corpus.name}</option>)}
@@ -488,8 +454,28 @@ export function SearchTool({
         {searched && !error && !replacingResults && <p className="result-count">{number(resultCount)} {tx("shown", "筆顯示")}</p>}
       </div>
       {notice && <p className="search-notice" role="status">{notice}</p>}
-      {!busy && searched && resultCount === 0 && <div className="empty-state">{t("search.noResults")}</div>}
+      {!busy && searched && resultCount === 0 && <div className="empty-state">
+        <p>{t("search.noResults")}</p>
+        {direction === "formosan" && translationLanguage && (
+          <button className="button button--quiet" type="button" onClick={searchTranslations}>
+            {tx(`Search ${selectedTranslationLanguage} translations for “${query.trim()}”`, `在${selectedTranslationLanguage}翻譯中搜尋「${query.trim()}」`)}
+          </button>
+        )}
+      </div>}
 
+      {linkedRecord && !data.query.error && (
+        <LinkedRecord
+          id={linkedRecord}
+          data={data}
+          query={query}
+          mode={match}
+          direction={direction}
+          targetLanguage={translationLanguage}
+          learner={learner}
+          onSave={(record) => void saveSentence(record)}
+          onNotice={setNotice}
+        />
+      )}
       {replacingResults ? (
         <LoadingState
           kind="results"
@@ -499,7 +485,7 @@ export function SearchTool({
         <CandidateGroups
           data={data}
           entries={dictionaryEntries}
-          targetLanguage={resultTranslationLanguage}
+          targetLanguage={translationLanguage}
           corpusId={corpusId}
           query={query}
           mode={match}
@@ -517,14 +503,14 @@ export function SearchTool({
               query={query}
               mode={match}
               direction={direction}
-              targetLanguage={resultTranslationLanguage}
+              targetLanguage={translationLanguage}
               learner={learner}
               onSave={(record) => void saveSentence(record)}
               onNotice={setNotice}
               {...(onPractice
                 ? {
                     onPractice: (record: SearchRecord) =>
-                      onPractice(record, resultTranslationLanguage),
+                      onPractice(record, translationLanguage),
                   }
                 : {})}
             />

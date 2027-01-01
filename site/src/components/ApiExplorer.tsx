@@ -74,7 +74,7 @@ export function ApiExplorer({
     try {
       const result = await fetch(request.url, {
         cache: "no-store",
-        headers: {Accept: "application/json", "X-Kakarayan-Client": "developer-playground-v1"},
+        headers: {Accept: "application/json"},
         signal: next.signal,
       });
       const text = await result.text();

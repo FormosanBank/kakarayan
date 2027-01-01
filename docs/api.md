@@ -16,8 +16,9 @@ interactive route includes that release ID:
 /v1/releases/{release_id}/...
 ```
 
-The API rejects a different release ID. Clients should call `/readyz` on startup and require
-its `release_id` to match static metadata.
+The API serves the current release and the one before it, so a page that was open during a
+release keeps working. Any other release ID returns 404 `release_not_found`. Clients should
+call `/readyz` on startup and require static metadata's release in its `releases` list.
 
 ## Static metadata
 
@@ -30,8 +31,8 @@ https://formosanbank.github.io/kakarayan/api/v1/
 | Document | Contents |
 | --- | --- |
 | `meta.json` | Release, source, publisher, and contract identity |
-| `languages.json` | Display names, identifiers, capabilities, and counts |
-| `corpora.json` | Corpus scopes, languages, source paths, rights, and counts |
+| `languages.json` | Display names, identifiers, capabilities, translation languages, and counts |
+| `corpora.json` | Corpus scopes, languages, source paths, rights, translation languages, and counts |
 | `rights.json` | Reviewed central and corpus-specific rights decisions |
 | `models.json` | Public MT and ASR model catalogue |
 | `orthography.json` | Reviewed orthography tables |
@@ -198,8 +199,8 @@ indefinitely.
 
 The single production API process uses per-IP token buckets:
 
-- 60 sustained requests per minute, with up to 20 immediate requests after an idle period;
-- 5 sustained dataset exports per minute, with up to 5 immediate exports after an idle
+- 300 sustained requests per minute, with up to 60 immediate requests after an idle period;
+- 10 sustained dataset exports per minute, with up to 10 immediate exports after an idle
   period;
 - 2 SQLite queries executing at once across all users;
 - 1 dataset or aggregate query executing at once, preserving the other lane for lookup.
@@ -245,20 +246,21 @@ The serving process requires a database and active manifest prepared before star
 | --- | --- |
 | `KAKARAYAN_DB_PATH` | Local immutable SQLite path |
 | `KAKARAYAN_RELEASE_MANIFEST_PATH` | Local active manifest path |
+| `KAKARAYAN_PREVIOUS_RELEASE_DIR` | Retained previous release, served when its read model matches; default `/data/previous` |
 | `KAKARAYAN_SQLITE_SHA256` | Optional independently expected expanded checksum |
 | `KAKARAYAN_CORS_ORIGINS` | Comma-separated exact origins |
 | `KAKARAYAN_QUERY_STEP_LIMIT` | SQLite progress callbacks allowed per request; default 2,000,000 |
-| `KAKARAYAN_REQUESTS_PER_MINUTE` | Sustained requests per minute per client IP; default 60 |
-| `KAKARAYAN_REQUEST_BURST` | Immediately available general tokens; default 20 |
-| `KAKARAYAN_EXPORTS_PER_MINUTE` | Sustained exports per minute per client IP; default 5 |
-| `KAKARAYAN_EXPORT_BURST` | Immediately available export tokens; default 5 |
+| `KAKARAYAN_REQUESTS_PER_MINUTE` | Sustained requests per minute per client IP; default 300 |
+| `KAKARAYAN_REQUEST_BURST` | Immediately available general tokens; default 60 |
+| `KAKARAYAN_EXPORTS_PER_MINUTE` | Sustained exports per minute per client IP; default 10 |
+| `KAKARAYAN_EXPORT_BURST` | Immediately available export tokens; default 10 |
 | `KAKARAYAN_QUERY_CONCURRENCY` | SQLite queries executing together; default 2 |
 | `KAKARAYAN_ANALYTICAL_QUERY_CONCURRENCY` | Dataset and aggregate queries executing together; default 1 |
 | `KAKARAYAN_QUERY_QUEUE_WAIT_SECONDS` | Maximum wait for a query slot; default 1 |
 | `KAKARAYAN_QUERY_TIMEOUT_SECONDS` | Normal query deadline; default 10 |
 | `KAKARAYAN_DATASET_PREVIEW_TIMEOUT_SECONDS` | Dataset preview deadline; default 15 |
 | `KAKARAYAN_DATASET_EXPORT_TIMEOUT_SECONDS` | Dataset export deadline; default 120 |
-| `KAKARAYAN_SQLITE_CACHE_MIB` | Persistent cache per pooled SQLite connection; default 128 MiB |
+| `KAKARAYAN_SQLITE_CACHE_MIB` | Persistent cache per pooled SQLite connection; default 64 MiB |
 | `KAKARAYAN_SQLITE_MMAP_MIB` | Immutable database mapping ceiling per connection; default 2,048 MiB |
 
 Use `python -m api.prepare_release` during deployment. Runtime startup never downloads or

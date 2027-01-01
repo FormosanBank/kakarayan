@@ -4,6 +4,23 @@ import {translationLanguageName} from "../translationLanguages";
 import type {AppData, DictionaryEntry, MatchMode, SearchDirection} from "../types";
 import {QueryHighlight} from "./QueryHighlight";
 
+// Common words occur in dozens of corpora. A few links fit; more open on request.
+const INLINE_CORPORA = 3;
+
+function EntryCorpora({data, ids}: {data: AppData; ids: string[]}) {
+  const {number, tx} = useI18n();
+  const links = ids.map((id) => (
+    <Link key={id} to={`/corpora/${id}`}>{data.corpora.find((corpus) => corpus.id === id)?.name ?? id}</Link>
+  ));
+  if (ids.length <= INLINE_CORPORA) return <div className="dictionary-entry__corpora">{links}</div>;
+  return (
+    <details className="dictionary-entry__corpora">
+      <summary>{tx(`${number(ids.length)} corpora`, `${number(ids.length)} 個語料庫`)}</summary>
+      <div>{links}</div>
+    </details>
+  );
+}
+
 export function CandidateGroups({
   data,
   entries,
@@ -31,6 +48,10 @@ export function CandidateGroups({
       {entries.map((entry) => {
         const sentenceLink = `/lookup?type=sentences&q=${encodeURIComponent(entry.headword)}&language=${encodeURIComponent(entry.language_id)}&direction=formosan&mode=exact${targetLanguage ? `&target=${encodeURIComponent(targetLanguage)}` : ""}${corpusId ? `&corpus=${encodeURIComponent(corpusId)}` : ""}`;
         const meanings = entry.meanings;
+        // Spellings of one headword differ in case or in affix marks. Only the marks matter here.
+        const otherSpellings = entry.variants.filter(
+          (spelling) => spelling.toLocaleLowerCase() !== entry.display_form.toLocaleLowerCase(),
+        );
         const showMeaningLanguages = !targetLanguage || new Set(
           meanings.map((meaning) => meaning.xml_lang),
         ).size > 1;
@@ -44,9 +65,12 @@ export function CandidateGroups({
                   mode={mode}
                   active={direction === "formosan"}
                 />
+                {entry.pronunciations.length > 0 && (
+                  <small aria-label={tx("Pronunciation", "發音")}>{entry.pronunciations.slice(0, 3).join(" · ")}</small>
+                )}
               </h2>
               <span>
-                {number(entry.occurrences)} {tx("occurrences", "筆出現")}
+                {number(entry.occurrences)} {tx(entry.occurrences === 1 ? "occurrence" : "occurrences", "筆出現")}
               </span>
             </header>
             <div className="dictionary-entry__meaning">
@@ -75,39 +99,11 @@ export function CandidateGroups({
                 <p>{tx("No tagged word-level meaning.", "沒有已標記的詞級釋義。")}</p>
               )}
             </div>
-            {(entry.pronunciations.length > 0 || entry.variants.length > 1) && (
-              <dl className="dictionary-entry__details">
-                {entry.pronunciations.length > 0 && (
-                  <div>
-                    <dt>{tx("Pronunciation", "發音")}</dt>
-                    <dd>
-                      <QueryHighlight
-                        text={entry.pronunciations.join(" · ")}
-                        query={query}
-                        mode={mode}
-                        active={direction === "formosan"}
-                      />
-                    </dd>
-                  </div>
-                )}
-                {entry.variants.length > 1 && (
-                  <div>
-                    <dt>{tx("Variants", "變體")}</dt>
-                    <dd>
-                      <QueryHighlight
-                        text={entry.variants.join(" · ")}
-                        query={query}
-                        mode={mode}
-                        active={direction === "formosan"}
-                      />
-                    </dd>
-                  </div>
-                )}
-                <div>
-                  <dt>{tx("Corpora", "語料庫")}</dt>
-                  <dd>{number(entry.corpus_ids.length)}</dd>
-                </div>
-              </dl>
+            {otherSpellings.length > 0 && (
+              <p className="dictionary-entry__spellings">
+                <span>{tx("Also written", "其他寫法")}</span>
+                <span>{otherSpellings.join(" · ")}</span>
+              </p>
             )}
             <footer>
               {onViewSentences ? (
@@ -130,16 +126,7 @@ export function CandidateGroups({
               >
                 {tx("Save word", "儲存單詞")}
               </button>
-              <small>
-                {entry.corpus_ids.map((id, index) => (
-                  <span key={id}>
-                    {index > 0 && " · "}
-                    <Link to={`/corpora/${id}`}>
-                      {data.corpora.find((corpus) => corpus.id === id)?.name ?? id}
-                    </Link>
-                  </span>
-                ))}
-              </small>
+              <EntryCorpora data={data} ids={entry.corpus_ids} />
             </footer>
           </article>
         );

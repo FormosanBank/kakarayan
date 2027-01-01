@@ -293,6 +293,35 @@ function SearchResultDetail({
   );
 }
 
+type DetailProps = Omit<Parameters<typeof SearchResultDetail>[0], "record">;
+
+/** Show the record a stable link names, whether or not the first results include it. */
+export function LinkedRecord({id, ...props}: DetailProps & {id: string}) {
+  const {tx} = useI18n();
+  const releaseId = props.data.meta.release_id;
+  const [loaded, setLoaded] = useState<{id: string; record?: SearchRecord; error?: string} | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    sentenceDetail(releaseId, id, controller.signal).then(
+      (record) => setLoaded({id, record}),
+      (cause: unknown) => {
+        if (!controller.signal.aborted) setLoaded({id, error: apiErrorMessage(cause, tx)});
+      },
+    );
+    return () => controller.abort();
+  }, [id, releaseId, tx]);
+  const current = loaded?.id === id ? loaded : null;
+  return (
+    <section className="result-list" aria-label={tx("Linked record", "連結的記錄")}>
+      {current?.record
+        ? <SearchResultDetail {...props} record={current.record} />
+        : current?.error
+          ? <p className="callout callout--error" role="alert">{current.error}</p>
+          : <LoadingState compact label={tx("Loading full record", "正在載入完整記錄")} />}
+    </section>
+  );
+}
+
 export function SearchResultCard({
   data,
   summary,
@@ -316,7 +345,7 @@ export function SearchResultCard({
   onNotice: (notice: string) => void;
   onPractice?: (record: SearchRecord) => void;
 }) {
-  const {locale, tx} = useI18n();
+  const {dialectName, languageName, locale, tx} = useI18n();
   const [open, setOpen] = useState(false);
   const [record, setRecord] = useState<SearchRecord | null>(null);
   const [error, setError] = useState("");
@@ -351,15 +380,6 @@ export function SearchResultCard({
       />
     );
   }
-  if (open) {
-    return (
-      <LoadingState
-        className="result-card result-card--summary"
-        compact
-        label={tx("Loading full record", "正在載入完整記錄")}
-      />
-    );
-  }
   const language = data.languages.find((item) => item.id === summary.language_id);
   const corpus = data.corpora.find((item) => item.id === summary.corpus_id);
   const visibleTranslations = summary.translations
@@ -372,11 +392,11 @@ export function SearchResultCard({
   return (
     <article className="result-card result-card--summary" id={`record-${summary.id}`}>
       <div className="result-card__scope">
-        <span>{language?.name ?? summary.language_id}</span>
-        {summary.dialect && <span>{summary.dialect}</span>}
+        <span>{language ? languageName(language) : summary.language_id}</span>
+        {summary.dialect && <span>{dialectName(summary.dialect)}</span>}
         <span>{corpus?.name ?? summary.corpus_id}</span>
       </div>
-      <h2 className="kwic">
+      <h2 className="kwic" lang={language?.iso639_3}>
         <QueryHighlight
           text={summary.standard || summary.original}
           query={query}
@@ -421,9 +441,16 @@ export function SearchResultCard({
           );
         })}
       </div>
-      <button className="button button--quiet" onClick={() => { setError(""); setOpen(true); }}>
-        {tx("Open full record", "開啟完整記錄")}
-      </button>
+      {open ? <LoadingState compact label={tx("Loading full record", "正在載入完整記錄")} /> : (
+        <button
+          className="button button--quiet"
+          // The browser keeps this response, so a click that follows opens at once.
+          onPointerEnter={() => { sentenceDetail(data.meta.release_id, summary.id).catch(() => undefined); }}
+          onClick={() => { setError(""); setOpen(true); }}
+        >
+          {tx("Open full record", "開啟完整記錄")}
+        </button>
+      )}
       {summary.summary_truncated && (
         <small>{tx("Summary shortened. Open the full record for every tier.", "摘要已縮短。開啟完整記錄以查看所有層級。")}</small>
       )}

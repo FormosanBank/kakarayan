@@ -478,6 +478,59 @@ test("dictionary examples stay in the learning workspace", async ({page}) => {
   await expect(page.locator(".result-card--summary").first()).toBeVisible();
 });
 
+test("links, lookup types, and record links show their results without another click", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=dictionary&q=lima&language=lang_amis");
+  await expect(page.locator(".dictionary-entry").first()).toBeVisible();
+  const preflights: string[] = [];
+  page.on("request", (request) => { if (request.method() === "OPTIONS") preflights.push(request.url()); });
+  await page.getByRole("button", {name: "Sentences", exact: true}).click();
+  await expect(page.locator(".result-card--summary").first()).toBeVisible();
+  await expect(page.locator(".search-form__query input")).toHaveValue("lima");
+  expect(preflights).toEqual([]);
+
+  await page.locator(".result-card--summary").first().getByRole("button", {name: "Open full record"}).click();
+  await page.getByText("Source and record details", {exact: true}).click();
+  const sentence = await page.locator(".result-card .kwic").first().textContent();
+  await page.getByRole("link", {name: "Stable record link"}).click();
+  const linked = page.getByRole("region", {name: "Linked record"});
+  await expect(linked.locator(".kwic")).toHaveText(sentence ?? "");
+  await page.reload();
+  await expect(linked.locator(".kwic")).toHaveText(sentence ?? "");
+  // A new search is no longer about that record.
+  await page.locator(".search-form__query input").fill("waco");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(linked).toHaveCount(0);
+});
+
+test("the home page searches either way and remembers the language", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("");
+  await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
+  await page.getByRole("textbox", {name: "Word, or its Chinese meaning"}).fill("lima");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(page.locator(".dictionary-entry h2").first()).toContainText("lima");
+  await page.goBack();
+  await page.getByRole("textbox", {name: "Word, or its Chinese meaning"}).fill("虛構");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:zho");
+  await page.getByRole("button", {name: "Sentences", exact: true}).click();
+  await expect(page.locator(".result-card--summary").first()).toContainText("虛構測試句");
+  await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Atayal"});
+  await page.goto("lookup");
+  await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
+  await page.goto("learn");
+  await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
+});
+
+test("an empty Formosan result offers the same words in translations", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=sentences&q=fictional&language=lang_amis");
+  await page.getByRole("button", {name: "Search English translations for “fictional”"}).click();
+  await expect(page.locator(".result-card--summary").first()).toContainText("A fictional translated line.");
+  await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:eng");
+});
+
 test("lookup and record requests never leave stale results on screen", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   let holdSearch = false;
@@ -521,7 +574,7 @@ test("lookup and record requests never leave stale results on screen", async ({p
     await route.continue();
   });
   await page.locator(".result-card--summary").first().getByRole("button", {name: "Open full record"}).click();
-  await expect(page.locator(".result-card--summary.loading-state")).toContainText("Loading full record");
+  await expect(page.locator(".result-card--summary .loading-state")).toContainText("Loading full record");
   releaseRecord();
   await expect(page.getByRole("button", {name: "Save to deck"}).first()).toBeVisible();
 });
@@ -660,16 +713,15 @@ test("research preview, finite recipe, export, and summaries share the API", asy
   await page.getByRole("button", {name: "Download dataset"}).click();
   expect((await exportDownload).suggestedFilename()).toMatch(/\.zip$/u);
 
-  await page.getByRole("tab", {name: "Linguistic summaries"}).click();
-  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption({label: "Amis"});
   let releaseSummary = () => undefined;
   const summaryGate = new Promise<void>((resolve) => { releaseSummary = resolve; });
   await page.route(/\/summaries\?/u, async (route) => {
     await summaryGate;
     await route.continue();
   });
-  await page.getByRole("button", {name: "Compute summaries"}).click();
-  await expect(page.locator(".summaries .loading-state--table")).toContainText("Computing corpus summary");
+  // The summary starts with the language chosen in the builder.
+  await page.getByRole("tab", {name: "Linguistic summaries"}).click();
+  await expect(page.locator(".summaries .loading-state--table")).toContainText("Loading corpus summary");
   releaseSummary();
   const summaryTable = page.locator(".summary-table");
   await expect(summaryTable).toBeVisible();
@@ -685,12 +737,11 @@ test("research preview, finite recipe, export, and summaries share the API", asy
 });
 
 test("summary scopes survive reload, history, and builder edits", async ({page}) => {
+  const loaded = page.waitForResponse(/\/summaries\?/u);
   await page.goto("research?view=summaries&language=lang_amis&summary_dialect=Xiuguluan&summary_table=normalized");
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Language", exact: true})).toHaveValue("lang_amis");
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Dialect", exact: true})).toHaveValue("Xiuguluan");
-  const computed = page.waitForResponse(/\/summaries\?/u);
-  await page.getByRole("button", {name: "Compute summaries"}).click();
-  expect(new URL((await computed).url()).searchParams.get("dialect")).toBe("Xiuguluan");
+  expect(new URL((await loaded).url()).searchParams.get("dialect")).toBe("Xiuguluan");
   await expect(page.locator(".summary-table").getByRole("columnheader", {name: "Normalized forms"})).toBeVisible();
   await page.getByRole("tab", {name: "Distribution", exact: true}).click();
   await expect(page).toHaveURL(/summary_table=distribution/u);
@@ -705,7 +756,6 @@ test("summary scopes survive reload, history, and builder edits", async ({page})
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Dialect", exact: true})).toHaveValue("Xiuguluan");
   await page.locator(".summaries").getByRole("combobox", {name: "Language", exact: true}).selectOption("");
   await expect(page.locator(".summary-table")).toHaveCount(0);
-  await expect(page.getByRole("button", {name: "Compute summaries"})).toBeDisabled();
 });
 
 test("dataset previews isolate and retry one XML-level failure", async ({page}) => {

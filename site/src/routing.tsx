@@ -22,11 +22,13 @@ const LocationContext = createContext<LocationValue>({path: "/", search: new URL
 interface NavigationGuardValue {
   register: (blocker: () => boolean) => () => void;
   request: (navigation?: boolean) => boolean;
+  blocked: () => boolean;
 }
 
 const NavigationGuardContext = createContext<NavigationGuardValue>({
   register: () => () => undefined,
   request: () => true,
+  blocked: () => false,
 });
 
 function normalizeRoutePath(path: string): string {
@@ -46,8 +48,9 @@ function readLocation(): LocationValue {
   };
 }
 
-function pushRoute(href: string): void {
-  window.history.pushState(null, "", href);
+function pushRoute(href: string, replace = false): void {
+  if (replace) window.history.replaceState(null, "", href);
+  else window.history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate", {state: window.history.state}));
 }
 
@@ -87,7 +90,8 @@ export function RoutingProvider({children}: PropsWithChildren) {
       window.removeEventListener("hashchange", update);
     };
   }, []);
-  const guard = useMemo(() => ({register, request}), [register, request]);
+  const blocked = useCallback(() => blockers.current.size > 0, []);
+  const guard = useMemo(() => ({register, request, blocked}), [register, request, blocked]);
   return (
     <NavigationGuardContext.Provider value={guard}>
       <LocationContext.Provider value={location}>{children}</LocationContext.Provider>
@@ -148,7 +152,7 @@ export function NavLink({to, className, children, ...props}: LinkProps) {
 
 export function useSearchParams(): [
   URLSearchParams,
-  (value: Record<string, string> | URLSearchParams) => boolean,
+  (value: Record<string, string> | URLSearchParams, options?: {replace?: boolean}) => boolean,
 ] {
   const location = useContext(LocationContext);
   const guard = useContext(NavigationGuardContext);
@@ -156,15 +160,23 @@ export function useSearchParams(): [
     () => new URLSearchParams(location.search),
     [location.search],
   );
-  const setSearch = useCallback((value: Record<string, string> | URLSearchParams) => {
+  const setSearch = useCallback((
+    value: Record<string, string> | URLSearchParams,
+    {replace = false}: {replace?: boolean} = {},
+  ) => {
     const next = new URLSearchParams(value);
     const href = routeHref(`${location.path}${next.size ? `?${next}` : ""}`);
     if (currentBrowserUrl() === href) return true;
     if (!guard.request(true)) return false;
-    pushRoute(href);
+    pushRoute(href, replace);
     return true;
   }, [guard, location.path]);
   return [search, setSearch];
+}
+
+export function useNavigate(): (to: string) => void {
+  const guard = useContext(NavigationGuardContext);
+  return useCallback((to: string) => { if (guard.request(true)) pushRoute(routeHref(to)); }, [guard]);
 }
 
 export function NavigationBlocker({active, message}: {active: boolean; message: string}) {
@@ -187,4 +199,9 @@ export function NavigationBlocker({active, message}: {active: boolean; message: 
 
 export function useNavigationPermission(): () => boolean {
   return useContext(NavigationGuardContext).request;
+}
+
+/** Report work that leaving the page would lose, without asking about it. */
+export function useUnsavedWork(): () => boolean {
+  return useContext(NavigationGuardContext).blocked;
 }

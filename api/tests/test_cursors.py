@@ -38,6 +38,13 @@ def test_cursor_is_strictly_encoded_and_query_bound() -> None:
         decode_cursor(cursor, query_fingerprint(["release-two", "dictionary", "word"]))
 
 
+def test_cursor_rejects_numbers_sqlite_cannot_hold() -> None:
+    fingerprint = query_fingerprint("any")
+    assert decode_cursor(encode_cursor([2**62 - 1], fingerprint), fingerprint) == [2**62 - 1]
+    with pytest.raises(ApiError):
+        decode_cursor(encode_cursor([2**62], fingerprint), fingerprint)
+
+
 def test_invalid_cursor_returns_a_client_error(client: TestClient) -> None:
     release = client.get("/readyz").json()["release_id"]
     response = client.get(

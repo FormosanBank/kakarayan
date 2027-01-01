@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
 import os
@@ -10,38 +9,34 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
+from collections import Counter, defaultdict
 from collections.abc import Mapping
-from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+from backports import zstd
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
 from api.contracts import READ_MODEL_VERSION
+from api.layout import TABLE_COLUMNS
 from publisher import API_VERSION, APPLICATION_VERSION, PUBLIC_DOWNLOAD_PATHS, SCHEMA_VERSION
 from publisher.archive import directory_entries, write_zip
 from publisher.audio_sources import load_audio_sources
+from publisher.ingest import ingest
 from publisher.languages import language_rows
 from publisher.model_catalog import configured_model_catalog
 from publisher.orthography import build_orthography_catalog
 from publisher.prepared import build_prepared_formats
 from publisher.profiling import StageProfile
-from publisher.read_model import (
-    add_indexes,
-    add_publication_metadata,
-    add_summary_cache,
-    corpus_licenses,
-    create_database,
-    insert_projection,
-    record_counts,
-    scope_counts,
-)
+from publisher.read_model import add_publication_metadata, add_search
 from publisher.rights import build_rights_catalog
-from publisher.tables import TABLE_COLUMNS, delimited_cell
-from publisher.xml_records import Projection, discover_xml, project_xml
+from publisher.summaries import add_summary_cache, corpus_licenses, scope_counts
+from publisher.xml_records import discover_xml
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _API_BASE = "https://formosanbank.github.io/kakarayan/api/v1"
@@ -175,15 +170,6 @@ def _prepare_output(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
 
 
-def _write_projection(projection: Projection, csv_writers: dict[str, csv.DictWriter]) -> None:
-    for table, rows in projection.rows.items():
-        columns = TABLE_COLUMNS[table]
-        for row in rows:
-            csv_writers[table].writerow(
-                {column: delimited_cell(row.get(column)) for column in columns}
-            )
-
-
 def _validate_sqlite(connection: sqlite3.Connection) -> None:
     result = connection.execute("PRAGMA integrity_check").fetchone()
     if result != ("ok",):
@@ -200,7 +186,21 @@ def _build_catalog(
     rights: dict[str, object],
     language_catalog: list[dict[str, object]],
 ) -> dict[str, object]:
-    corpus_counts, language_counts, corpus_language_counts = scope_counts(connection)
+    counts = scope_counts(connection)
+    translated: defaultdict[tuple[str, str], dict[str, int]] = defaultdict(dict)
+    for language_id, corpus_id, xml_lang, records in connection.execute(
+        "SELECT * FROM translation_language_cache ORDER BY language_id, corpus_id, xml_lang"
+    ):
+        translated[language_id, corpus_id][xml_lang] = records
+
+    def total(corpus_id: str | None = None, language_id: str | None = None) -> dict[str, int]:
+        selected = (
+            count
+            for (corpus, language), count in counts.items()
+            if corpus_id in (None, corpus) and language_id in (None, language)
+        )
+        return dict(sum(selected, Counter()))
+
     rights_entries = cast(list[dict[str, object]], rights["entries"])
     rights_by_corpus = {str(entry["corpus"]): str(entry["id"]) for entry in rights_entries}
     corpora = []
@@ -232,10 +232,10 @@ def _build_catalog(
                 "source_path": f"Corpora/{name}",
                 "languages": languages,
                 "rights_id": rights_by_corpus[name],
-                "counts": dict(corpus_counts[corpus_id]),
-                "language_counts": {
-                    language: dict(counts)
-                    for language, counts in sorted(corpus_language_counts[corpus_id].items())
+                "counts": total(corpus_id),
+                "language_counts": {language: total(corpus_id, language) for language in languages},
+                "translation_languages": {
+                    language: translated[language, corpus_id] for language in languages
                 },
                 **metadata,
                 "metadata_variants": variants,
@@ -243,8 +243,8 @@ def _build_catalog(
         )
     languages = language_catalog
     for language in languages:
-        counts = dict(language_counts[str(language["id"])])
-        language["counts"] = counts
+        language["translation_languages"] = translated[str(language["id"]), ""]
+        language["counts"] = language_counts = total(language_id=str(language["id"]))
         language["dialects"] = [
             str(row[0])
             for row in connection.execute(
@@ -257,7 +257,7 @@ def _build_catalog(
                 (language["id"],),
             )
         ]
-        if counts.get("audio", 0):
+        if language_counts.get("audio", 0):
             cast(list[str], language["capabilities"]).append("audio")
     return {
         "schema_version": SCHEMA_VERSION,
@@ -271,7 +271,7 @@ def _build_catalog(
         "source": {"repository": source.repository, "commit": source.commit},
         "languages": languages,
         "corpora": corpora,
-        "counts": record_counts(connection),
+        "counts": {table: total().get(table, 0) for table in TABLE_COLUMNS},
     }
 
 
@@ -306,7 +306,7 @@ def _artifact(
             ".zip": "application/zip",
             ".txt": "text/plain",
             ".sql": "application/sql",
-            ".xz": "application/x-xz",
+            ".zst": "application/zstd",
         }.get(path.suffix, "application/octet-stream"),
         "bytes": path.stat().st_size,
         "sha256": digest.hexdigest(),
@@ -338,7 +338,7 @@ def _artifact_facets(
         }
     )
     name = Path(relative).name
-    if relative == "formosanbank.sqlite.xz":
+    if relative == "formosanbank.sqlite.zst":
         export_format = "sqlite"
     elif "/canonical/" in relative:
         export_format = "xml"
@@ -384,30 +384,31 @@ def _artifact_facets(
     }
 
 
-def _compress_database(path: Path) -> tuple[Path, dict[str, object]]:
-    destination = path.with_suffix(f"{path.suffix}.xz")
-    temporary = destination.with_suffix(f"{destination.suffix}.tmp")
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    size = path.stat().st_size
-    # Multithreaded xz splits fixed 24 MiB blocks, so the bytes do not depend on the
-    # thread count. One thread would switch xz to single-block output.
-    threads = max(2, os.cpu_count() or 2)
-    with temporary.open("wb") as output:
-        subprocess.run(
-            ["xz", "-6", f"--threads={threads}", "--block-size=24MiB", "--stdout", str(path)],
-            stdout=output,
-            check=True,
-        )
-    temporary.replace(destination)
-    path.unlink()
-    return destination, {
-        "compression": "xz",
+def package_database(path: Path) -> dict[str, object]:
+    """Write the database as zstd next to it and describe the uncompressed bytes."""
+    destination = path.with_suffix(f"{path.suffix}.zst")
+    content = hashlib.sha256()
+    parameters = zstd.CompressionParameter
+    compressor = zstd.ZstdCompressor(
+        options={
+            parameters.compression_level: 10,
+            parameters.window_log: 27,
+            parameters.enable_long_distance_matching: 1,
+            parameters.checksum_flag: 1,
+            # The output is the same for any number of workers above zero.
+            parameters.nb_workers: max(1, os.cpu_count() or 1),
+        }
+    )
+    with path.open("rb") as source, destination.open("wb") as output:
+        while chunk := source.read(4 * 1024 * 1024):
+            content.update(chunk)
+            output.write(compressor.compress(chunk))
+        output.write(compressor.flush())
+    return {
+        "compression": "zstd",
         "content_media_type": "application/vnd.sqlite3",
-        "content_bytes": size,
-        "content_sha256": digest.hexdigest(),
+        "content_bytes": path.stat().st_size,
+        "content_sha256": content.hexdigest(),
     }
 
 
@@ -468,32 +469,25 @@ def build_release(
     tables_dir = output / "tables"
     tables_dir.mkdir()
     sqlite_path = output / "formosanbank.sqlite"
-    connection = create_database(sqlite_path)
-    warnings: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=".ingest-", dir=output) as workspace:
+        connection, warnings = ingest(
+            xml_paths,
+            repo,
+            audio_sources,
+            database=sqlite_path,
+            tables=tables_dir,
+            workspace=Path(workspace),
+        )
+        try:
+            profile.mark("ingest")
+            add_search(connection, "search_source")
+            connection.commit()
+            connection.execute("DETACH search_source")
+            profile.mark("search")
+        except BaseException:
+            connection.close()
+            raise
     try:
-        with ExitStack() as stack:
-            csv_files = {
-                table: stack.enter_context(
-                    (tables_dir / f"{table}.csv").open("w", encoding="utf-8", newline="")
-                )
-                for table in TABLE_COLUMNS
-            }
-            csv_writers = {
-                table: csv.DictWriter(stream, fieldnames=TABLE_COLUMNS[table])
-                for table, stream in csv_files.items()
-            }
-            for writer in csv_writers.values():
-                writer.writeheader()
-            for path in xml_paths:
-                projection = project_xml(path, repo, audio_sources)
-                insert_projection(connection, projection)
-                _write_projection(projection, csv_writers)
-                warnings.extend(
-                    f"{projection.source_path}: {warning}" for warning in projection.warnings
-                )
-        profile.mark("parse_and_core_serialization")
-        add_indexes(connection)
-        profile.mark("indexes")
         add_summary_cache(connection)
         connection.commit()
         profile.mark("summary_materialization")
@@ -572,8 +566,9 @@ def build_release(
     validate_document(orthography, schema_dir / "orthography.schema.json")
     validate_document(content, schema_dir / "content.schema.json")
 
+    package = {"database": partial(package_database, sqlite_path)} if compress_database else {}
     if include_prepared:
-        prepared_rights, prepared_summary = build_prepared_formats(
+        prepared_rights, prepared_summary, packaged = build_prepared_formats(
             repo=repo,
             output=output,
             database=sqlite_path,
@@ -582,6 +577,7 @@ def build_release(
             rights=rights,
             compact_release=release_only,
             profile=profile,
+            extra_jobs=package,
         )
     else:
         prepared_rights = {}
@@ -590,11 +586,11 @@ def build_release(
             "aligned": {},
             "canonical_packages": 0,
         }
+        packaged = profile.run(package, parallel=False)
     artifact_content: dict[str, dict[str, object]] = {}
     if compress_database:
-        compressed_database, content = _compress_database(sqlite_path)
-        artifact_content[compressed_database.relative_to(output).as_posix()] = content
-        profile.mark("database_compression", compressed_bytes=compressed_database.stat().st_size)
+        artifact_content[f"{sqlite_path.name}.zst"] = packaged["database"]
+        sqlite_path.unlink()
     if release_only:
         write_zip(output / "site-metadata.zip", directory_entries(output / "api"))
         if tables_dir.exists():
@@ -737,5 +733,5 @@ def build_release(
         counts={
             str(key): int(value) for key, value in cast(dict[str, Any], catalog["counts"]).items()
         },
-        warnings=tuple(warnings),
+        warnings=warnings,
     )

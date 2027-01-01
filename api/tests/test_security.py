@@ -12,9 +12,10 @@ from fastapi.testclient import TestClient
 
 from api.app import create_app
 from api.errors import ApiError
+from api.pool import QueryBudget, use_query_budget
 from api.release import load_release
 from api.security import PerIpRateLimiter, RatePolicy
-from api.store import CorpusStore, QueryBudget, use_query_budget
+from api.store import CorpusStore
 
 
 def release_path(client: TestClient, path: str) -> str:
@@ -76,8 +77,8 @@ def test_api_rate_limits_are_per_ip_and_expose_retry_headers(settings) -> None:
         assert another_client.get("/v1/meta").status_code == 200
 
 
-def test_exports_have_a_separate_five_request_bucket(settings) -> None:
-    configured = replace(settings, request_burst=20, export_burst=2)
+def test_exports_have_a_separate_bucket(settings) -> None:
+    configured = replace(settings, request_burst=20, exports_per_minute=5, export_burst=2)
     with TestClient(create_app(configured)) as client:
         url = release_path(client, "datasets/export")
         parameters = {"language_id": "lang_amis", "field": "id", "max_rows": 1}
@@ -94,9 +95,7 @@ def test_exports_have_a_separate_five_request_bucket(settings) -> None:
 def test_query_concurrency_rejects_work_after_a_bounded_wait(settings) -> None:
     with CorpusStore(
         load_release(settings),
-        settings.query_step_limit,
-        query_concurrency=1,
-        query_queue_wait_seconds=0.05,
+        replace(settings, query_concurrency=1, query_queue_wait_seconds=0.05),
     ) as store:
         entered = Event()
 
@@ -118,10 +117,12 @@ def test_query_concurrency_rejects_work_after_a_bounded_wait(settings) -> None:
 def test_analytical_work_leaves_one_slot_for_interactive_queries(settings) -> None:
     store = CorpusStore(
         load_release(settings),
-        settings.query_step_limit,
-        query_concurrency=2,
-        query_queue_wait_seconds=0.05,
-        analytical_query_concurrency=1,
+        replace(
+            settings,
+            query_concurrency=2,
+            query_queue_wait_seconds=0.05,
+            analytical_query_concurrency=1,
+        ),
     )
     blocked_budget = QueryBudget.for_timeout(2, workload="analytical")
 
@@ -147,10 +148,7 @@ def test_analytical_work_leaves_one_slot_for_interactive_queries(settings) -> No
 def test_store_reuses_tuned_sqlite_connections(settings) -> None:
     store = CorpusStore(
         load_release(settings),
-        settings.query_step_limit,
-        query_concurrency=1,
-        sqlite_cache_mib=64,
-        sqlite_mmap_mib=256,
+        replace(settings, query_concurrency=1, sqlite_cache_mib=64, sqlite_mmap_mib=256),
     )
     try:
         with store.connect() as first:
@@ -232,9 +230,7 @@ def test_dataset_work_cannot_consume_the_interactive_lane(settings) -> None:
 
 
 def test_query_deadline_interrupts_sqlite_and_releases_slot(settings) -> None:
-    with CorpusStore(
-        load_release(settings), settings.query_step_limit, query_concurrency=1
-    ) as store:
+    with CorpusStore(load_release(settings), replace(settings, query_concurrency=1)) as store:
         budget = QueryBudget.for_timeout(0.001)
 
         with pytest.raises(ApiError) as timed_out, use_query_budget(budget):
@@ -252,7 +248,7 @@ def test_query_deadline_interrupts_sqlite_and_releases_slot(settings) -> None:
 
 
 def test_cancelled_query_interrupts_sqlite(settings) -> None:
-    with CorpusStore(load_release(settings), settings.query_step_limit) as store:
+    with CorpusStore(load_release(settings), settings) as store:
         budget = QueryBudget.for_timeout(10)
 
         with pytest.raises(ApiError) as cancelled, use_query_budget(budget):

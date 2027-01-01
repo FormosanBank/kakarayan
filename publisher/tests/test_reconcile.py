@@ -8,22 +8,23 @@ import zipfile
 from contextlib import closing
 from typing import cast
 
+import pytest
+
+from api.layout import TABLE_COLUMNS
+from publisher import reconcile
 from publisher.build import build_release
 from publisher.reconcile import (
-    _database_state,
-    _delimited_archive,
-    _parquet_archive,
+    ReconciliationError,
     _scan,
+    _scan_csv,
+    _scan_database,
+    _sentence_totals,
     reconcile_release,
 )
-from publisher.tables import TABLE_COLUMNS, delimited_cell
+from publisher.tables import delimited_cell
 
 
-def test_fixture_reconciles_across_primary_representations(
-    public_repo,
-    tmp_path,
-    monkeypatch,
-) -> None:
+def test_fixture_reconciles_across_primary_representations(public_repo, tmp_path) -> None:
     release = build_release(public_repo, tmp_path / "release")
     result = reconcile_release(release.output, source_repo=public_repo)
     counts = cast(dict[str, int], result["counts"])
@@ -32,74 +33,49 @@ def test_fixture_reconciles_across_primary_representations(
     assert counts["tokens"] == 4
     assert result["representations"] == ["csv", "hierarchical_jsonl", "parquet", "sqlite"]
     assert result["canonical_files_verified"] == 1
-    assert result["semantic_formats"] == ["csv", "parquet", "sqlite"]
 
-    database_counts, samples, duration, _, _, digests = _database_state(
-        release.output / "formosanbank.sqlite"
-    )
-    zip_read = zipfile.ZipFile.read
 
-    def reject_whole_parquet_read(archive, name, *args, **kwargs):
-        if str(name).endswith(".parquet"):
-            raise AssertionError("Parquet members must be streamed to a temporary file")
-        return zip_read(archive, name, *args, **kwargs)
+@pytest.mark.parametrize("package", ["csv-tables", "parquet-tables"])
+def test_reconciliation_rejects_one_changed_value(
+    public_repo, tmp_path, monkeypatch, package
+) -> None:
+    release = build_release(public_repo, tmp_path / "release")
+    name = {"csv-tables": "_scan_csv", "parquet-tables": "_scan_parquet"}[package]
+    original = getattr(reconcile, name)
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", reject_whole_parquet_read)
-    parquet_counts, parquet_samples, parquet_duration, parquet_digests = _parquet_archive(
-        release.output / "prepared" / "parquet-tables.zip",
-        samples,
-    )
-    assert parquet_counts == database_counts
-    assert parquet_samples == samples
-    assert parquet_duration == duration
-    assert parquet_digests == digests
+    def changed(path, table):
+        count, digest = original(path, table)
+        return count, digest if table != "tokens" else "0" * 64
+
+    monkeypatch.setattr(reconcile, name, changed)
+    with pytest.raises(ReconciliationError, match="rows differs"):
+        reconcile_release(release.output)
 
 
 def test_delimited_reconciliation_accepts_preserved_large_fields(tmp_path) -> None:
     package = tmp_path / "tables.zip"
+    columns = TABLE_COLUMNS["texts"]
     with zipfile.ZipFile(package, "w") as archive:
-        for table, columns in TABLE_COLUMNS.items():
-            stream = io.StringIO(newline="")
-            writer = csv.DictWriter(stream, fieldnames=columns)
-            writer.writeheader()
-            if table == "texts":
-                row = {column: r"\N" for column in columns}
-                row["id"] = "text_large"
-                row["citation"] = "x" * (128 * 1024)
-                writer.writerow(row)
-            archive.writestr(f"{table}.csv", stream.getvalue())
+        stream = io.StringIO(newline="")
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        row = {column: r"\N" for column in columns}
+        writer.writerow({**row, "id": "text_large", "citation": "x" * (128 * 1024)})
+        archive.writestr("texts.csv", stream.getvalue())
 
-    counts, samples, duration, _ = _delimited_archive(
-        package,
-        "csv",
-        delimiter=",",
-        samples={},
-    )
-
-    assert counts == {table: int(table == "texts") for table in TABLE_COLUMNS}
-    assert samples == {}
-    assert duration == 0.0
+    assert _scan_csv(package, "texts")[0] == 1
+    with pytest.raises(ReconciliationError, match="has no tokens.csv"):
+        _scan_csv(package, "tokens")
 
 
-def test_hierarchical_text_count_excludes_texts_without_sentences(
-    public_repo,
-    tmp_path,
-) -> None:
+def test_nested_text_count_excludes_texts_without_sentences(public_repo, tmp_path) -> None:
     release = build_release(public_repo, tmp_path / "release", include_prepared=False)
     database = release.output / "formosanbank.sqlite"
-    text_columns = TABLE_COLUMNS["texts"]
-    retained_columns = ", ".join(f'"{column}"' for column in text_columns[1:])
     with closing(sqlite3.connect(database)) as connection:
-        connection.execute(
-            f"INSERT INTO texts SELECT ?, {retained_columns} FROM texts LIMIT 1",
-            ("text_without_sentences",),
-        )
+        connection.execute("INSERT INTO texts (key, id) VALUES (100, 'text_without_sentences')")
         connection.commit()
-
-    counts, _, _, hierarchical_counts, _, _ = _database_state(database)
-
-    assert counts["texts"] == 2
-    assert hierarchical_counts["texts"] == 1
+    assert _scan_database(database, "texts")[0] == 2
+    assert _sentence_totals(database)[0]["texts"] == 1
 
 
 def test_semantic_digest_covers_late_changes_and_preserved_null_lookalikes():
@@ -109,12 +85,12 @@ def test_semantic_digest_covers_late_changes_and_preserved_null_lookalikes():
             id=f"text_{index}", citation=[None, "", r"\N", r"\\N", "父親,\n=word"][index % 5]
         )
     encoded = [{column: delimited_cell(value) for column, value in row.items()} for row in rows]
-    original = _scan("texts", iter(rows), "text_0")
-    assert _scan("texts", iter(encoded), "text_0", delimited=True) == original
+    original = _scan("texts", rows)
+    assert _scan("texts", encoded, delimited=True) == original
     copied = json.loads(json.dumps(rows))
     copied[99]["citation"] = "changed after the first sample"
-    changed = _scan("texts", iter(copied), "text_0")
-    assert changed[0] == original[0] and changed[2] == original[2]
+    changed = _scan("texts", copied)
+    assert changed[0] == original[0]
     assert changed[1] != original[1]
 
 

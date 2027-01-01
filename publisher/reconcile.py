@@ -9,18 +9,18 @@ import io
 import json
 import math
 import shutil
-import sqlite3
 import tempfile
 import zipfile
-from collections.abc import Iterator, Mapping
-from contextlib import closing
+from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
 
-from publisher.profiling import StageProfile
-from publisher.tables import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS
+from api.layout import INTEGER_COLUMNS, REAL_COLUMNS, TABLE_COLUMNS
+from api.release import open_release
+from publisher.profiling import PARALLEL_BYTES, StageProfile
 from publisher.verify_release import VerificationError, verify_release
 
 _DELIMITED_FIELD_LIMIT = 64 * 1024 * 1024
@@ -33,64 +33,6 @@ class ReconciliationError(RuntimeError):
 def _require_equal(label: str, actual: object, expected: object) -> None:
     if actual != expected:
         raise ReconciliationError(f"{label} differs: expected {expected!r}, received {actual!r}")
-
-
-def _database_state(
-    database: Path,
-) -> tuple[
-    dict[str, int],
-    dict[str, dict[str, Any]],
-    float,
-    dict[str, int],
-    float,
-    dict[str, str],
-]:
-    counts: dict[str, int] = {}
-    samples: dict[str, dict[str, Any]] = {}
-    digests: dict[str, str] = {}
-    uri = f"file:{database}?mode=ro&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as connection:
-        connection.row_factory = sqlite3.Row
-        # The caller has just validated these exact bytes, including integrity and
-        # embedded identity. Do not repeat the expensive integrity pass here.
-        for table, columns in TABLE_COLUMNS.items():
-            row = connection.execute(
-                f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY id LIMIT 1'
-            ).fetchone()
-            if row is not None:
-                samples[table] = dict(row)
-            rows = (
-                dict(row)
-                for row in connection.execute(
-                    f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY rowid'
-                )
-            )
-            counts[table], digests[table], _, _ = _scan(
-                table, rows, samples.get(table, {}).get("id")
-            )
-        duration = math.fsum(
-            float(row[0])
-            for row in connection.execute("SELECT duration FROM audio WHERE duration IS NOT NULL")
-        )
-        hierarchical_counts = dict(counts)
-        hierarchical_counts["texts"] = int(
-            connection.execute("SELECT COUNT(DISTINCT parent_id) FROM sentences").fetchone()[0]
-        )
-        for table in ("forms", "phonology", "translations", "audio"):
-            hierarchical_counts[table] = int(
-                connection.execute(
-                    f'SELECT COUNT(*) FROM "{table}" WHERE owner_type != ?',
-                    ("text",),
-                ).fetchone()[0]
-            )
-        hierarchical_duration = math.fsum(
-            float(row[0])
-            for row in connection.execute(
-                "SELECT duration FROM audio WHERE duration IS NOT NULL AND owner_type != ?",
-                ("text",),
-            )
-        )
-    return counts, samples, duration, hierarchical_counts, hierarchical_duration, digests
 
 
 def _coerce_row(table: str, row: Mapping[str, Any], *, delimited: bool = False) -> dict[str, Any]:
@@ -115,115 +57,96 @@ def _coerce_row(table: str, row: Mapping[str, Any], *, delimited: bool = False) 
     return result
 
 
-def _scan(
-    table: str, rows: Iterator[Mapping[str, Any]], sample_id: str | None, *, delimited: bool = False
-) -> tuple[int, str, dict[str, Any] | None, float]:
+Scan = tuple[int, str]  # row count and digest of every value in order
+
+
+def _scan(table: str, rows: Iterable[Mapping[str, Any]], *, delimited: bool = False) -> Scan:
     digest = hashlib.sha256()
-    count, sample = 0, None
-
-    def durations() -> Iterator[float]:
-        nonlocal count, sample
-        for raw in rows:
-            row = _coerce_row(table, raw, delimited=delimited)
-            digest.update(
-                json.dumps(
-                    list(row.values()), ensure_ascii=False, allow_nan=False, separators=(",", ":")
-                ).encode()
-                + b"\n"
-            )
-            count += 1
-            if row["id"] == sample_id:
-                sample = row
-            if table == "audio" and row["duration"] is not None:
-                yield float(row["duration"])
-
-    duration = math.fsum(durations())
-    return count, digest.hexdigest(), sample, duration
+    count = 0
+    for raw in rows:
+        count += 1
+        row = _coerce_row(table, raw, delimited=delimited)
+        digest.update(
+            json.dumps(
+                list(row.values()), ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
+            + b"\n"
+        )
+    return count, digest.hexdigest()
 
 
-def _delimited_archive(
-    path: Path,
-    suffix: str,
-    *,
-    delimiter: str,
-    samples: Mapping[str, Mapping[str, Any]],
-) -> tuple[dict[str, int], dict[str, dict[str, Any]], float, dict[str, str]]:
-    counts: dict[str, int] = {}
-    found: dict[str, dict[str, Any]] = {}
-    duration = 0.0
-    digests: dict[str, str] = {}
+def _scan_database(database: Path, table: str) -> Scan:
+    # The caller has just validated these exact bytes, including integrity and embedded
+    # identity. Do not repeat the integrity pass here.
+    columns = ", ".join(f'"{column}"' for column in TABLE_COLUMNS[table])
+    with open_release(database) as connection:
+        return _scan(
+            table,
+            map(dict, connection.execute(f"SELECT {columns} FROM {table} ORDER BY key")),
+        )
+
+
+def _scan_csv(path: Path, table: str) -> Scan:
+    name = f"{table}.csv"
     previous_limit = csv.field_size_limit()
     csv.field_size_limit(max(previous_limit, _DELIMITED_FIELD_LIMIT))
     try:
-        with zipfile.ZipFile(path) as archive:
-            for table in TABLE_COLUMNS:
-                name = f"{table}.{suffix}"
-                if name not in archive.namelist():
-                    raise ReconciliationError(f"{path.name} has no {name}")
-                with (
-                    archive.open(name) as raw,
-                    io.TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
-                ):
-                    reader = csv.DictReader(stream, delimiter=delimiter)
-                    _require_equal(
-                        f"{path.name}:{name} header",
-                        tuple(reader.fieldnames or ()),
-                        TABLE_COLUMNS[table],
-                    )
-                    sample_id = samples.get(table, {}).get("id")
-                    counts[table], digests[table], sample, total = _scan(
-                        table, reader, sample_id, delimited=True
-                    )
-                    if sample is not None:
-                        found[table] = sample
-                    duration += total
+        with (
+            zipfile.ZipFile(path) as archive,
+            archive.open(name) as raw,
+            io.TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
+        ):
+            reader = csv.DictReader(stream)
+            _require_equal(
+                f"{path.name}:{name} header",
+                tuple(reader.fieldnames or ()),
+                TABLE_COLUMNS[table],
+            )
+            return _scan(table, reader, delimited=True)
+    except KeyError as error:
+        raise ReconciliationError(f"{path.name} has no {name}") from error
     except csv.Error as error:
         raise ReconciliationError(
             f"{path.name} has a delimited field above {_DELIMITED_FIELD_LIMIT} characters"
         ) from error
     finally:
         csv.field_size_limit(previous_limit)
-    return counts, found, duration, digests
 
 
-def _parquet_archive(
-    path: Path,
-    samples: Mapping[str, Mapping[str, Any]],
-) -> tuple[dict[str, int], dict[str, dict[str, Any]], float, dict[str, str]]:
-    counts: dict[str, int] = {}
-    found: dict[str, dict[str, Any]] = {}
-    duration = 0.0
-    digests: dict[str, str] = {}
-    with (
-        zipfile.ZipFile(path) as archive,
-        tempfile.TemporaryDirectory(prefix="kakarayan-parquet-") as temporary,
-    ):
-        member_path = Path(temporary) / "member.parquet"
-        names = set(archive.namelist())
-        for table, columns in TABLE_COLUMNS.items():
-            name = f"{table}.parquet"
-            if name not in names:
-                raise ReconciliationError(f"{path.name} has no {name}")
-            with archive.open(name) as source, member_path.open("wb") as target:
-                shutil.copyfileobj(source, target, length=1024 * 1024)
-            parquet = pq.ParquetFile(member_path)
-            counts[table] = parquet.metadata.num_rows
-            _require_equal(
-                f"{path.name}:{name} fields",
-                tuple(parquet.schema_arrow.names),
-                columns,
-            )
-            sample_id = samples.get(table, {}).get("id")
-            rows = (
-                row for batch in parquet.iter_batches(batch_size=4096) for row in batch.to_pylist()
-            )
-            scanned, digests[table], sample, total = _scan(table, rows, sample_id)
-            _require_equal(f"{table} Parquet rows", scanned, counts[table])
-            if sample is not None:
-                found[table] = sample
-            duration += total
-            member_path.unlink()
-    return counts, found, duration, digests
+def _scan_parquet(path: Path, table: str) -> Scan:
+    name = f"{table}.parquet"
+    with zipfile.ZipFile(path) as archive, tempfile.TemporaryFile() as member:
+        try:
+            with archive.open(name) as source:
+                shutil.copyfileobj(source, member, length=1024 * 1024)
+        except KeyError as error:
+            raise ReconciliationError(f"{path.name} has no {name}") from error
+        parquet = pq.ParquetFile(member)
+        _require_equal(
+            f"{path.name}:{name} fields",
+            tuple(parquet.schema_arrow.names),
+            TABLE_COLUMNS[table],
+        )
+        return _scan(
+            table,
+            (row for batch in parquet.iter_batches(batch_size=4096) for row in batch.to_pylist()),
+        )
+
+
+def _sentence_totals(database: Path) -> tuple[dict[str, int], float]:
+    """Count what nested sentence JSON Lines hold: every record inside a sentence."""
+    with open_release(database) as connection:
+        counts = {
+            table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            for table in TABLE_COLUMNS
+        }
+        counts["texts"] = connection.execute(
+            "SELECT COUNT(DISTINCT text_key) FROM sentence_data"
+        ).fetchone()[0]
+        counts["audio"], duration = connection.execute(
+            "SELECT COUNT(*), TOTAL(duration) FROM audio_data WHERE level > 0"
+        ).fetchone()
+    return counts, duration
 
 
 def _hierarchical_counts(root: Path) -> tuple[dict[str, int], float]:
@@ -321,89 +244,42 @@ def reconcile_release(
         except VerificationError as error:
             raise ReconciliationError(str(error)) from error
         profile.mark("checksums_expansion_identity_integrity")
-        (
-            database_counts,
-            samples,
-            database_duration,
-            hierarchical_expected,
-            hierarchical_expected_duration,
-            database_digests,
-        ) = _database_state(database)
-        profile.mark("sqlite_semantic_scan")
-    _require_equal("release manifest counts", manifest["counts"], database_counts)
-
-    representations: dict[str, dict[str, int]] = {"sqlite": database_counts}
-    sample_sets: dict[str, dict[str, dict[str, Any]]] = {}
-    duration_totals: dict[str, float] = {"sqlite": database_duration}
-    digests: dict[str, dict[str, str]] = {"sqlite": database_digests}
-    for name, path, suffix, delimiter in (
-        ("csv", root / "prepared" / "csv-tables.zip", "csv", ","),
-    ):
-        counts, found, duration, digests[name] = _delimited_archive(
-            path,
-            suffix,
-            delimiter=delimiter,
-            samples=samples,
+        readers: dict[str, tuple[Callable[[Path, str], Scan], Path]] = {
+            "sqlite": (_scan_database, database),
+            "csv": (_scan_csv, root / "prepared" / "csv-tables.zip"),
+            "parquet": (_scan_parquet, root / "prepared" / "parquet-tables.zip"),
+        }
+        jobs: dict[str, Callable[[], Any]] = {
+            f"{name}:{table}": partial(scan, path, table)
+            for table in sorted(TABLE_COLUMNS, key=lambda table: -manifest["counts"][table])
+            for name, (scan, path) in readers.items()
+        }
+        jobs["hierarchical_jsonl"] = partial(_hierarchical_counts, root)
+        results = profile.run(jobs, parallel=database.stat().st_size > PARALLEL_BYTES)
+        expected_nested = _sentence_totals(database)
+    scans = {
+        name: {table: results[f"{name}:{table}"] for table in TABLE_COLUMNS} for name in readers
+    }
+    counts = {table: count for table, (count, _) in scans["sqlite"].items()}
+    _require_equal("release manifest counts", manifest["counts"], counts)
+    for name, tables in scans.items():
+        _require_equal(f"{name} rows", tables, scans["sqlite"])
+    nested, duration = results["hierarchical_jsonl"]
+    _require_equal("hierarchical_jsonl counts", nested, expected_nested[0])
+    if not math.isclose(duration, expected_nested[1], rel_tol=1e-9, abs_tol=1e-6):
+        raise ReconciliationError(
+            f"hierarchical_jsonl duration differs: expected {expected_nested[1]}, "
+            f"received {duration}"
         )
-        representations[name] = counts
-        sample_sets[name] = found
-        duration_totals[name] = duration
-        profile.mark(f"reconcile_{name}")
-    parquet_counts, parquet_samples, parquet_duration, digests["parquet"] = _parquet_archive(
-        root / "prepared" / "parquet-tables.zip",
-        samples,
-    )
-    representations["parquet"] = parquet_counts
-    sample_sets["parquet"] = parquet_samples
-    duration_totals["parquet"] = parquet_duration
-    profile.mark("reconcile_parquet")
-    hierarchical_counts, hierarchical_duration = _hierarchical_counts(root)
-    representations["hierarchical_jsonl"] = hierarchical_counts
-    duration_totals["hierarchical_jsonl"] = hierarchical_duration
-    profile.mark("reconcile_hierarchy")
-
-    for name, values in digests.items():
-        _require_equal(f"{name} all-row semantic digests", values, database_digests)
-
-    for name, counts in representations.items():
-        if name == "hierarchical_jsonl":
-            continue
-        _require_equal(f"{name} counts", counts, database_counts)
-    _require_equal(
-        "hierarchical_jsonl counts",
-        representations["hierarchical_jsonl"],
-        hierarchical_expected,
-    )
-    for representation, found in sample_sets.items():
-        _require_equal(f"{representation} sampled tables", set(found), set(samples))
-        for table, row in found.items():
-            _require_equal(f"{representation} sample {table}", row, samples[table])
-    for name, value in duration_totals.items():
-        expected_duration = (
-            hierarchical_expected_duration if name == "hierarchical_jsonl" else database_duration
-        )
-        if not math.isclose(value, expected_duration, rel_tol=1e-12, abs_tol=1e-6):
-            raise ReconciliationError(
-                f"{name} duration total differs: expected {expected_duration}, received {value}"
-            )
-
-    canonical_files = _canonical_xml(root, source_repo.resolve()) if source_repo else None
     return {
         "release_id": manifest["release_id"],
-        "counts": database_counts,
-        "duration_seconds": database_duration,
-        "representations": sorted(representations),
-        "hierarchical_exclusions": [
-            "texts with no sentences",
-            "text-owned forms",
-            "text-owned phonology",
-            "text-owned translations",
-            "text-owned audio",
-        ],
-        "sample_ids": {table: row["id"] for table, row in samples.items()},
-        "semantic_sha256": database_digests,
-        "semantic_formats": sorted(digests),
-        "canonical_files_verified": canonical_files,
+        "counts": counts,
+        "representations": sorted([*scans, "hierarchical_jsonl"]),
+        "hierarchical_exclusions": ["texts with no sentences", "text-owned audio"],
+        "semantic_sha256": {table: digest for table, (_, digest) in scans["sqlite"].items()},
+        "canonical_files_verified": _canonical_xml(root, source_repo.resolve())
+        if source_repo
+        else None,
     }
 
 

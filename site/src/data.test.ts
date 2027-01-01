@@ -11,7 +11,7 @@ function envelope(endpoint: string, data: unknown, release = releaseId) {
   return {
     schema_version: "1.0.0",
     api_version: "v1",
-    read_model_version: 3,
+    read_model_version: 4,
     endpoint,
     release_id: release,
     generated_at: "2024-01-02T03:04:05Z",
@@ -100,7 +100,7 @@ it("recovers optional resources and readiness without unmounting local work", as
   let failed = true;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/readyz")) return Response.json({status: "ready", read_model_version: 3, release_id: failed ? "other-release" : releaseId});
+    if (url.endsWith("/readyz")) return Response.json({status: "ready", read_model_version: 4, release_id: "newer-release", releases: ["newer-release", failed ? "other-release" : releaseId]});
     const endpoint = /\/([^/]+)\.json$/u.exec(url)?.[1] ?? "";
     if (endpoint === "models" && failed) return new Response("unavailable", {status: 503});
     return Response.json(envelope(endpoint, endpointData[endpoint]));
@@ -117,6 +117,7 @@ it("recovers optional resources and readiness without unmounting local work", as
     expect(state?.loading).toBe(false);
     expect(state?.error).toBeNull();
     expect(state?.data?.query.error).toContain("Release mismatch:");
+    expect(state?.data?.query.outdated).toBe(true);
     expect(state?.data?.resources.models.status).toBe("error");
     expect(state?.data?.resources.orthography.status).toBe("ready");
     const input = container.querySelector("input");
@@ -125,7 +126,9 @@ it("recovers optional resources and readiness without unmounting local work", as
     failed = false;
     await act(async () => state?.retryResource("models"));
     await act(async () => vi.advanceTimersByTimeAsync(16_000));
+    // The service keeps answering for the release before the current one.
     expect(state?.data?.query.available).toBe(true);
+    expect(state?.data?.query.outdated).toBe(false);
     expect(state?.data?.resources.models.status).toBe("ready");
     expect(container.querySelector("input")?.value).toBe("unfinished work");
   } finally {

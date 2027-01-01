@@ -7,9 +7,11 @@ import subprocess
 from collections import namedtuple
 
 import pytest
+from backports import zstd
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from api.contracts import READ_MODEL_VERSION
 from api.prepare_release import prepare_release, prune_generations
 from api.release import ReleaseError, load_release
 from api.store import CorpusStore
@@ -62,7 +64,7 @@ def test_previous_immutable_release_can_be_reactivated(
             cors_origins=(),
         )
     )
-    with CorpusStore(second_state, query_step_limit=200_000) as running_store:
+    with CorpusStore(second_state, settings) as running_store:
         prepare_release(str(release.output / "release-manifest.json"), root)
         configured = type(settings)(
             manifest_path=active,
@@ -74,6 +76,54 @@ def test_previous_immutable_release_can_be_reactivated(
         assert running_store.release_id == second.release_id
         assert running_store.state.database_path.parent.name == second.release_id
         assert load_release(configured).manifest["release_id"] == release.release_id
+
+
+def test_open_pages_keep_the_previous_release_during_a_rollout(
+    release, settings, public_repo, tmp_path
+) -> None:
+    root = tmp_path / "data"
+    prepare_release(str(release.output / "release-manifest.json"), root)
+    source = next(public_repo.glob("Corpora/*/XML/*.xml"))
+    source.write_text(source.read_text().replace("toki rima", "toki rima o"))
+    subprocess.run(["git", "-C", str(public_repo), "commit", "-qam", "second"], check=True)
+    second = build_release(public_repo, tmp_path / "second", include_prepared=False)
+    prepare_release(str(second.output / "release-manifest.json"), root)
+    configured = type(settings)(
+        manifest_path=root / "current" / "release-manifest.json",
+        database_path=root / "current" / "formosanbank.sqlite",
+        expected_sha256=None,
+        cors_origins=(),
+        previous_directory=root / "previous",
+    )
+
+    def originals(client, release_id):
+        response = client.get(
+            f"/v1/releases/{release_id}/concordance",
+            params={"q": "toki", "language_id": "lang_amis", "match": "contains"},
+        )
+        assert response.status_code == 200
+        assert response.headers["x-kakarayan-release"] == release_id
+        assert response.json()["release_id"] == release_id
+        return [item["original"] for item in response.json()["items"]]
+
+    with TestClient(create_app(configured)) as client:
+        ready = client.get("/readyz").json()
+        assert ready["release_id"] == second.release_id
+        assert ready["releases"] == [second.release_id, release.release_id]
+        assert originals(client, second.release_id) == ["toki rima o"]
+        assert originals(client, release.release_id) == ["toki rima"]
+        missing = "/v1/releases/fb-20200101-abcdef1/summaries?language_id=lang_amis"
+        assert client.get(missing).status_code == 404
+
+    # A previous release from another read model stays on disk for rollback only.
+    manifest = root / "previous" / "release-manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {**json.loads(manifest.read_text()), "read_model_version": READ_MODEL_VERSION - 1}
+        )
+    )
+    with TestClient(create_app(configured)) as client:
+        assert client.get("/readyz").json()["releases"] == [second.release_id]
 
 
 def test_activation_rejects_low_disk_wrong_owner_and_concurrent_writer(
@@ -122,6 +172,29 @@ def test_failed_activation_never_changes_current_generation(
         prepare_release(str(release.output / "release-manifest.json"), root)
     assert (root / "current").resolve() == original
     assert not list(root.glob(".staging-*"))
+
+
+@pytest.mark.parametrize("damage", ["truncated", "changed", "extended"])
+def test_activation_keeps_only_bytes_that_match_the_manifest(public_repo, tmp_path, damage):
+    release = build_release(
+        public_repo, tmp_path / "release", compress_database=True, release_only=True
+    )
+    archive = release.output / "formosanbank.sqlite.zst"
+    body = archive.read_bytes()
+    archive.write_bytes(
+        {
+            "truncated": body[:-100],
+            "changed": body[:-40] + bytes(40),
+            "extended": body + b"more",
+        }[damage]
+    )
+    root = tmp_path / "data"
+    with pytest.raises((ReleaseError, EOFError, zstd.ZstdError)):
+        prepare_release(str(release.output / "release-manifest.json"), root)
+    assert not (root / "current").exists()
+    assert not list(root.glob(".staging-*"))
+    archive.write_bytes(body)
+    assert prepare_release(str(release.output / "release-manifest.json"), root).is_dir()
 
 
 def test_prune_keeps_only_the_selected_generations(tmp_path):

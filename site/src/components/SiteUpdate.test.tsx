@@ -51,6 +51,19 @@ describe("explicit site updates", () => {
     expect(port.close).toHaveBeenCalled();
   });
 
+  it("updates an outdated copy by itself only when the visitor has just arrived", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(2_000);
+    await act(async () => { render(<I18nProvider><SiteUpdate outdated /></I18nProvider>); });
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    cleanup();
+    worker.postMessage.mockClear();
+    clock.mockReturnValue(60_000);
+    await act(async () => { render(<I18nProvider><SiteUpdate outdated /></I18nProvider>); });
+    expect(worker.postMessage).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", {name: "Update"})).toBeVisible();
+    clock.mockRestore();
+  });
+
   it("does not reload another tab's session or activate without consent", async () => {
     await accept();
     await act(async () => { acknowledge("other_tabs"); worker.activate(); });

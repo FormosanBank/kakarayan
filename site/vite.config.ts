@@ -8,10 +8,14 @@ export default defineConfig(({mode}) => ({
   base: process.env.KAKARAYAN_BASE_PATH ?? "/kakarayan/",
   define: {"import.meta.env.VITE_KAKARAYAN_FRONTEND_COMMIT": JSON.stringify(execFileSync("git", ["rev-parse", "HEAD"], {encoding: "utf8"}).trim())},
   plugins: [react(), offlineShell(), {
-    name: "download-frame-policy",
-    transformIndexHtml(html) {
+    name: "content-policy",
+    transformIndexHtml(html, {server}) {
       const apiOrigin = new URL(loadEnv(mode, process.cwd(), "VITE_").VITE_KAKARAYAN_API_URL || "http://127.0.0.1:8000").origin;
-      return html.replace("frame-src https://formosanbank.github.io/FormosanBank/;", `frame-src 'self' https://formosanbank.github.io/FormosanBank/ ${apiOrigin};`);
+      // The dev server injects styles and its refresh script inline. Builds stay strict.
+      const policy = server
+        ? html.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace("style-src 'self'", "style-src 'self' 'unsafe-inline'")
+        : html;
+      return policy.replace("frame-src https://formosanbank.github.io/FormosanBank/;", `frame-src 'self' https://formosanbank.github.io/FormosanBank/ ${apiOrigin};`);
     },
   }],
   build: {

@@ -23,7 +23,7 @@ export function Developers({data}: {data: AppData}) {
   ];
   const staticBase = `${window.location.origin}${import.meta.env.BASE_URL}api/v1`;
   return (
-    <div className="page-wrap page-wrap--wide developer-page">
+    <div className="page-wrap developer-page">
       <PageIntro title={t("developers.title")} />
       <section className="developer-services" aria-label={tx("API services", "API 服務")}>
         <article>

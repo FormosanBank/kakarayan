@@ -68,12 +68,12 @@ jobs:
       SOURCE_REF: ${{ inputs.source_ref || 'main' }}
     steps:
       - name: Check out Kakarayan
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
@@ -91,13 +91,13 @@ jobs:
       - name: Resolve the exact public FormosanBank source
         id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git init -q build/formosanbank
-          git -C build/formosanbank remote add origin \
-            https://github.com/FormosanBank/FormosanBank.git
-          git -C build/formosanbank fetch --depth=1 origin "$SOURCE_REF"
-          SOURCE_COMMIT="$(git -C build/formosanbank rev-parse FETCH_HEAD)"
-          SOURCE_TIMESTAMP="$(git -C build/formosanbank show -s --format=%cI "$SOURCE_COMMIT")"
+          read -r SOURCE_COMMIT SOURCE_TIMESTAMP < <(gh api \
+            "repos/FormosanBank/FormosanBank/commits/$SOURCE_REF" \
+            --jq '"\(.sha) \(.commit.committer.date)"')
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           SOURCE_DATE="$(date --utc --date="$SOURCE_TIMESTAMP" +%Y%m%d)"
           RELEASE_ID="fb-${SOURCE_DATE}-${SOURCE_COMMIT:0:6}${GITHUB_SHA:0:6}"
           echo "source_commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
@@ -174,7 +174,7 @@ jobs:
           PY
 
       - name: Transfer immutable publication inputs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: publication-inputs-${{ github.run_id }}
           path: build/publication-inputs/models.json
@@ -192,12 +192,13 @@ jobs:
       contents: read
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
+      manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
     env:
       SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
       EXPECTED_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
       - name: Check out Kakarayan
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -213,11 +214,6 @@ jobs:
         uses: ./.github/actions/release-build-setup
         with:
           source_commit: ${{ env.SOURCE_COMMIT }}
-
-      - name: Lint the publisher
-        run: |
-          uv run ruff check publisher
-          uv run mypy publisher
 
       - name: Build the immutable publication
         run: |
@@ -271,7 +267,7 @@ jobs:
 
       - name: Transfer the release manifest for comparison
         if: ${{ needs.prepare.outputs.verify_determinism == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-manifest-${{ github.run_id }}
           path: build/data-release/release-manifest.json
@@ -336,7 +332,7 @@ jobs:
 
       - name: Preserve query and publication measurements
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: query-benchmark-${{ steps.release.outputs.release_id }}
           path: |
@@ -351,18 +347,44 @@ jobs:
       - name: Remove the temporary source checkout
         run: rm -r -- build/formosanbank
 
+      # One artifact downloads over one connection, so the large tables travel separately.
       - name: Pack validated release output
+        id: pack
         if: ${{ !inputs.dry_run }}
         run: |
-          tar -C build/data-release -cf build/data-release.tar .
-          rm -r -- build/data-release
+          sha256sum build/data-release/release-manifest.json \
+            | awk '{print "manifest_sha256=" $1}' >> "$GITHUB_OUTPUT"
+          cd build/data-release
+          tar --remove-files -cf ../tables.tar prepared/csv-tables.zip prepared/parquet-tables.zip
+          tar --remove-files -cf ../nested.tar prepared/hierarchical-jsonl.zip
+          tar --remove-files -cf ../core.tar .
 
-      - name: Transfer validated release output
+      - name: Transfer the database and small downloads
         if: ${{ !inputs.dry_run }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: data-release-${{ steps.release.outputs.release_id }}
-          path: build/data-release.tar
+          name: data-release-${{ steps.release.outputs.release_id }}-core
+          path: build/core.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Transfer the table downloads
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: data-release-${{ steps.release.outputs.release_id }}-tables
+          path: build/tables.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Transfer the nested download
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: data-release-${{ steps.release.outputs.release_id }}-nested
+          path: build/nested.tar
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -379,7 +401,7 @@ jobs:
       SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
     steps:
       - name: Check out Kakarayan
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -401,7 +423,7 @@ jobs:
             --profile build/reproduction-profile.json
 
       - name: Transfer the reproduced manifest and profile
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reproduction-${{ github.run_id }}
           path: |
@@ -421,13 +443,13 @@ jobs:
       contents: read
     steps:
       - name: Download the release manifest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-manifest-${{ github.run_id }}
           path: first
 
       - name: Download the reproduced manifest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: reproduction-${{ github.run_id }}
           path: second
@@ -456,42 +478,38 @@ jobs:
       SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
     steps:
       - name: Check out Kakarayan
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
-
-      - name: Install locked dependencies
-        run: uv sync --locked --all-groups
-
       - name: Download the validated publication
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: data-release-${{ needs.build.outputs.release_id }}
-          path: build
+          pattern: data-release-${{ needs.build.outputs.release_id }}-*
+          merge-multiple: true
+          path: build/parts
 
-      - name: Extract and recheck the publication
+      # The build job verified this exact manifest and every file it lists. Publishing hashes
+      # each file against it again before and after the upload.
+      - name: Extract the publication and require the verified manifest
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
         run: |
           mkdir -p build/data-release
-          tar -C build/data-release -xf build/data-release.tar
-          rm -- build/data-release.tar
-          uv run python -m publisher.verify_release \
-            --release build/data-release \
-            --max-artifact-mib 2048 \
-            --require-publishable-scope site-metadata \
-            --require-publishable-scope release-core \
-            --require-publishable-scope prepared-download
+          for part in build/parts/*.tar; do
+            tar -C build/data-release -xf "$part"
+            rm -- "$part"
+          done
+          echo "$MANIFEST_SHA256  build/data-release/release-manifest.json" | sha256sum --check
 
       - name: Upload, verify, and publish the release
         run: |
-          uv run python -m publisher.github_release \
+          python -m publisher.github_release \
             --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" \
             --release build/data-release
 

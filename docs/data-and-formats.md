@@ -9,12 +9,28 @@ One full publication contains three groups.
 
 ### Query read model
 
-`formosanbank.sqlite.xz` is the compressed read-only database activated by the query
-service. Its manifest records both compressed and expanded sizes and SHA-256 values. It is
-not downloaded by ordinary browsers.
+`formosanbank.sqlite.zst` is the compressed read-only database activated by the query
+service. Its manifest records both compressed and expanded sizes and SHA-256 values. Expand
+a downloaded copy with `zstd -d formosanbank.sqlite.zst`.
 
-The schema represents texts, sentences, words, morphemes, forms, phonology, translations,
-audio references, tokens, and publication metadata. Search-ready canonical columns follow
+Tables named `*_data` hold the records under integer keys. Sentence keys follow result order:
+language, source path, then XML position. A sentence's words, morphemes, tiers, and tokens
+use the key range that starts at `sentence key << 20`, so one sentence, corpus, or language
+is one key range. `api/layout.py` defines this layout.
+
+The views `sentences`, `words`, `morphemes`, `forms`, `phonology`, `translations`, `audio`,
+and `tokens`, with the table `texts`, have the same columns and values as the CSV and Parquet
+tables, plus `key`. They rebuild the text identifiers, so filter and join large queries on
+`key` instead. For example, a sentence's forms:
+
+```sql
+SELECT f.* FROM sentences s
+JOIN forms f ON f.key BETWEEN s.key << 20 AND (s.key << 20) + 1048575
+WHERE s.key = 1000;
+```
+
+The `headword_*` tables hold everything a dictionary entry shows. The `*_search` and
+`*_grams` tables are substring indexes over normalized values, as defined in
 [search-semantics.md](search-semantics.md).
 
 ### Static site metadata
@@ -151,6 +167,6 @@ preserves locators, offsets, and provenance without silently copying source medi
 ## Versioning
 
 The HTTP/static API is `v1`; release/static envelope schemas are `1.0.0`; the read-model
-contract in `api/contract.json` is `3`; export recipes are `2.0.0`. These identify different
+contract in `api/contract.json` is `4`; export recipes are `2.0.0`. These identify different
 contracts. Query response types and browser validators are generated from `api/contracts.py`.
 A new source snapshot changes the release ID, not those contract versions.

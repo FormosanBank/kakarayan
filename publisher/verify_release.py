@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import lzma
 import shutil
 import sqlite3
 import tempfile
@@ -13,6 +12,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from backports import zstd
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
@@ -106,7 +106,7 @@ def _verify_compressed_database(
     try:
         with destination.open("xb") as output:
             created = True
-            with lzma.open(path, "rb") as source:
+            with zstd.open(path, "rb") as source:
                 while chunk := source.read(1024 * 1024):
                     size += len(chunk)
                     if size > expected_bytes:
@@ -210,18 +210,18 @@ def verify_release(
         raise VerificationError(f"Rights review blocks publication: {details}")
 
     database = by_path.get("formosanbank.sqlite")
-    compressed_database = by_path.get("formosanbank.sqlite.xz")
+    compressed_database = by_path.get("formosanbank.sqlite.zst")
     if database and compressed_database:
         raise VerificationError("Release contains both compressed and uncompressed SQLite")
     if compressed_database:
         if database_output is not None:
             _verify_compressed_database(
-                root / "formosanbank.sqlite.xz", compressed_database, database_output, manifest
+                root / "formosanbank.sqlite.zst", compressed_database, database_output, manifest
             )
         else:
             with tempfile.TemporaryDirectory(prefix="kakarayan-verify-") as temporary:
                 _verify_compressed_database(
-                    root / "formosanbank.sqlite.xz",
+                    root / "formosanbank.sqlite.zst",
                     compressed_database,
                     Path(temporary) / "verified.sqlite",
                     manifest,

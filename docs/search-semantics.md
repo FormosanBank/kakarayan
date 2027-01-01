@@ -46,6 +46,9 @@ dictionaries store headwords, then from W and M translations. Each corpus's firs
 definition in each language comes before any second definition. The translation of a longer
 sentence is used only when a word has no other meaning. Results show at most 12 meanings.
 When definitions would fill the list, up to four W and M translations take its last places.
+W and M translations, pronunciations, and corpora are ordered by how often they occur with
+the word. An entry is shown under its most common spelling, without the sentence punctuation
+around it.
 
 When a concordance match exists only below the sentence level, its bounded summary evidence
 shows the matching tier and value so the collapsed result can highlight what matched.

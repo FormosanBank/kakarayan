@@ -94,7 +94,7 @@ export function App() {
   const state = useAppData();
   const {t} = useI18n();
   return <RoutingProvider>
-    <SiteUpdate />
+    <SiteUpdate outdated={state.data?.query.outdated ?? false} />
     {state.loading ? <Loading /> : !state.data
       ? <Unavailable error={state.error ?? new Error("No release data")} retry={state.reload} />
       : <ResourceRetryContext.Provider value={state.retryResource}>

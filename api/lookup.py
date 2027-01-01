@@ -1,15 +1,29 @@
-"""Shared SQL predicates, scopes, and bounded summaries for corpus lookups."""
+"""Scopes, substring matching, and bounded sentence summaries shared by every lookup."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from api.dataset_fields import RecordLevel
-from api.search import MatchMode, match_snippet
+from api.errors import ApiError
+from api.layout import (
+    AUDIO,
+    BOUNDARY,
+    CHILD_BITS,
+    CHILD_MASK,
+    LEVELS,
+    PHONOLOGY,
+    TRANSLATION,
+    TRIGRAM,
+    UNCLEAR,
+    WORDS,
+    gram_token,
+)
+from api.search import MatchMode, match_snippet, normalize_surface, normalize_text
 
 SearchDirection = Literal["formosan", "translation"]
 TierRequirement = Literal["translation", "audio", "phonology", "interlinear", "unclear"]
@@ -17,9 +31,15 @@ SUMMARY_FORM_MAX_CHARS = 480
 SUMMARY_TRANSLATION_MAX_CHARS = 320
 SUMMARY_TRANSLATION_LIMIT = 3
 SUMMARY_MATCH_LIMIT = 3
-DICTIONARY_MEANING_LIMIT = 12
-DICTIONARY_PRONUNCIATION_LIMIT = 8
-DICTIONARY_VALUE_MAX_CHARS = 320
+CITATION_MAX_CHARS = 800
+
+_REQUIRED_EVIDENCE: dict[TierRequirement, int] = {
+    "translation": TRANSLATION,
+    "audio": AUDIO,
+    "phonology": PHONOLOGY,
+    "interlinear": WORDS,
+    "unclear": UNCLEAR,
+}
 
 
 @dataclass(frozen=True)
@@ -36,481 +56,256 @@ class SearchScope:
     requirements: tuple[TierRequirement, ...] = ()
 
 
-def _bounded_text(value: object, maximum: int) -> tuple[str, bool]:
-    text = str(value)
-    if len(text) <= maximum:
-        return text, False
-    return f"{text[: maximum - 1]}…", True
+@dataclass(frozen=True)
+class Selection:
+    """The key ranges of one language, narrowed to a corpus or dialect when asked.
+
+    A corpus is one range of sentence keys. Texts of one dialect are not always next to each
+    other, so a dialect also needs its scope keys.
+    """
+
+    language: int
+    first: int
+    last: int
+    first_headword: int
+    last_headword: int
+    scopes: tuple[int, ...]
+    narrowed: bool
+    by_dialect: bool
+
+    def in_scopes(self, column: str) -> str:
+        return f"{column} IN ({', '.join(map(str, self.scopes))})"
 
 
-def _bounded_values(
-    values: Sequence[str], *, maximum_items: int, maximum_chars: int
-) -> tuple[list[str], bool]:
-    result = []
-    truncated = len(values) > maximum_items
-    for value in values[:maximum_items]:
-        bounded, shortened = _bounded_text(value, maximum_chars)
-        result.append(bounded)
-        truncated = truncated or shortened
-    return result, truncated
+_NOTHING = Selection(0, 1, 0, 1, 0, (), False, False)
 
 
-def escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+class ScopeCatalog:
+    """The small scope tables, read once because a release never changes."""
 
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._languages = {
+            str(row["language_id"]): row for row in connection.execute("SELECT * FROM languages")
+        }
+        self._scopes: defaultdict[int, list[sqlite3.Row]] = defaultdict(list)
+        self.corpus_ids: dict[int, str] = {}
+        for row in connection.execute("SELECT * FROM scopes ORDER BY key"):
+            self._scopes[row["language"]].append(row)
+            self.corpus_ids[row["key"]] = str(row["corpus_id"])
+        self.translation_columns = {
+            str(row["xml_lang"]): str(row["name"])
+            for row in connection.execute("SELECT * FROM search_languages")
+        }
 
-def match_predicate(
-    column: str,
-    query: str,
-    match: MatchMode,
-    vocabulary: Literal["formosan", "translation"],
-) -> tuple[str, tuple[str, ...]]:
-    if match == "exact":
-        return f"{column} = ?", (query,)
-    if match == "prefix":
-        return f"{column} >= ? AND {column} < ?", (query, f"{query}\U0010ffff")
-    table = f"{vocabulary}_vocabulary"
-    if len(query) < 3:
-        return (
-            f"{column} IN (SELECT value FROM {table} WHERE value LIKE ? ESCAPE '\\')",
-            (f"%{escape_like(query)}%",),
+    def select(self, language_id: str, corpus_id: str | None, dialect: str | None) -> Selection:
+        language = self._languages.get(language_id)
+        scopes = [
+            row
+            for row in (self._scopes[language["key"]] if language else ())
+            if (not corpus_id or row["corpus_id"] == corpus_id)
+            and (not dialect or row["dialect"] == dialect)
+        ]
+        if language is None or not scopes:
+            return _NOTHING
+        return Selection(
+            language=language["key"],
+            first=min(row["first_key"] for row in scopes),
+            last=max(row["last_key"] for row in scopes),
+            first_headword=language["first_headword"],
+            last_headword=language["last_headword"],
+            scopes=tuple(row["key"] for row in scopes),
+            narrowed=bool(corpus_id or dialect),
+            by_dialect=bool(dialect),
         )
-    fts_table = f"{table}_fts"
-    phrase = f'"{query.replace(chr(34), chr(34) * 2)}"'
+
+
+@dataclass(frozen=True)
+class Match:
+    """One normalized query, as the substring to find in boundary-marked values."""
+
+    query: str
+    mode: MatchMode
+    direction: SearchDirection
+    needle: str
+    translation_language: str | None
+
+    @classmethod
+    def parse(
+        cls,
+        q: str,
+        mode: MatchMode,
+        direction: SearchDirection,
+        translation_language: str | None,
+    ) -> Match:
+        query = normalize_surface(q) if direction == "formosan" else normalize_text(q)
+        if not query:
+            raise ApiError(422, "invalid_parameter", "The query is empty after normalization")
+        if BOUNDARY in query or "\0" in query:
+            raise ApiError(422, "invalid_parameter", "The query contains a control character")
+        needle = {
+            "exact": f"{BOUNDARY}{query}{BOUNDARY}",
+            "prefix": f"{BOUNDARY}{query}",
+            "contains": query,
+        }[mode]
+        language = translation_language if direction == "translation" else None
+        return cls(query, mode, direction, needle, language or None)
+
+    def index(self, name: str, catalog: ScopeCatalog) -> tuple[str, str]:
+        """Return the full-text table for this needle and the expression to match in it."""
+        if len(self.needle) >= TRIGRAM:
+            table, phrase = f"{name}_search", self.needle.replace('"', '""')
+        else:
+            table, phrase = f"{name}_grams", gram_token(self.needle)
+        if self.translation_language is None:
+            return table, f'"{phrase}"'
+        column = catalog.translation_columns.get(self.translation_language)
+        # An empty phrase matches nothing. No record has a translation in this language.
+        return table, f'{column} : "{phrase}"' if column else '""'
+
+
+def holds_needle(value: str) -> str:
+    """Return a predicate over one normalized value. Its parameter is the needle."""
+    return f"instr(char(31) || {value} || char(31), ?) > 0"
+
+
+def children(alias: str, sentence: str) -> str:
+    """Return the key range that holds one sentence's rows in a child table."""
     return (
-        f"{column} IN (SELECT v.value FROM {fts_table} search "
-        f"JOIN {table} v ON v.rowid = search.rowid WHERE {fts_table} MATCH ?)",
-        (phrase,),
+        f"{alias}.key BETWEEN {sentence} << {CHILD_BITS} "
+        f"AND {sentence} << {CHILD_BITS} | {CHILD_MASK}"
     )
 
 
-def scope_clauses(
-    language_id: str,
-    corpus_id: str | None,
-    dialect: str | None,
-    *,
-    alias: str = "t",
-) -> tuple[list[str], list[object]]:
-    clauses = [f"{alias}.language_id = ?"]
-    parameters: list[object] = [language_id]
-    if corpus_id:
-        clauses.append(f"{alias}.corpus_id = ?")
-        parameters.append(corpus_id)
-    if dialect:
-        clauses.append(f"{alias}.dialect = ?")
-        parameters.append(dialect)
-    return clauses, parameters
-
-
-def candidate_sentences(normalized: str, scope: SearchScope) -> tuple[str, tuple[object, ...]]:
-    direction = scope.direction
-    table = "formosan_sentence_terms" if direction == "formosan" else "translation_sentence_terms"
-    term_clauses = ["term.language_id = ?"]
-    term_parameters: list[object] = [scope.language_id]
-    if direction == "translation" and scope.translation_language:
-        term_clauses.append("term.xml_lang = ?")
-        term_parameters.append(scope.translation_language)
-    if scope.corpus_id:
-        term_clauses.append("t.corpus_id = ?")
-        term_parameters.append(scope.corpus_id)
-    if scope.dialect:
-        term_clauses.append("t.dialect = ?")
-        term_parameters.append(scope.dialect)
-    match_parameters: tuple[str, ...]
-    if scope.match == "contains" and len(normalized) < 3:
-        term_clause = "term.normalized LIKE ? ESCAPE '\\'"
-        match_parameters = (f"%{escape_like(normalized)}%",)
-    else:
-        term_clause, match_parameters = match_predicate(
-            "term.normalized", normalized, scope.match, direction
-        )
-    term_clauses.append(term_clause)
-    term_parameters.extend(match_parameters)
-    return (
-        f"""
-        SELECT DISTINCT term.sentence_id
-        FROM {table} term
-        JOIN sentences s ON s.id = term.sentence_id
-        JOIN texts t ON t.id = s.parent_id
-        WHERE {" AND ".join(term_clauses)}
-        """,
-        tuple(term_parameters),
-    )
-
-
-def candidate_tier_records(
-    normalized: str, scope: SearchScope, record_level: RecordLevel
+def sentence_matches(
+    match: Match, selection: Selection, catalog: ScopeCatalog, *, after: int = 0
 ) -> tuple[str, tuple[object, ...]]:
-    table = "forms" if scope.direction == "formosan" else "translations"
-    predicate, predicate_parameters = match_predicate(
-        "term.normalized", normalized, scope.match, scope.direction
-    )
-    clauses = [f"term.owner_type = '{record_level}'", predicate]
-    parameters: list[object] = list(predicate_parameters)
-    if scope.direction == "translation" and scope.translation_language:
-        clauses.append("term.xml_lang = ?")
-        parameters.append(scope.translation_language)
-    filters, filter_parameters = scope_clauses(scope.language_id, scope.corpus_id, scope.dialect)
-    clauses.extend(filters)
-    parameters.extend(filter_parameters)
+    """Return a query for matching sentence keys that SQLite reads in result order."""
+    bounds = (max(selection.first, after + 1), selection.last)
+    one_word = not any(character.isspace() for character in match.query)
+    if match.direction == "formosan" and match.mode == "exact" and one_word:
+        return (
+            "SELECT found.sentence AS key FROM headwords h "
+            "CROSS JOIN headword_sentences found ON found.headword = h.key "
+            "WHERE h.language = ? AND h.headword = ? AND found.sentence BETWEEN ? AND ?",
+            (selection.language, match.query, *bounds),
+        )
+    table, expression = match.index(match.direction, catalog)
     return (
-        f"""
-        SELECT DISTINCT term.owner_id AS record_id
-        FROM {table} term
-        JOIN tier_scope ts
-          ON ts.owner_type = term.owner_type AND ts.owner_id = term.owner_id
-        JOIN sentences s ON s.id = ts.sentence_id
-        JOIN texts t ON t.id = s.parent_id
-        WHERE {" AND ".join(clauses)}
-        """,
-        tuple(parameters),
+        f"SELECT rowid AS key FROM {table} WHERE {table} MATCH ? AND rowid BETWEEN ? AND ?",
+        (expression, *bounds),
     )
 
 
-def _forms_by_kind(forms: Sequence[dict[str, Any]]) -> tuple[str, str]:
-    standard = next((str(item["text"]) for item in forms if item["kind"] == "standard"), "")
-    original = next((str(item["text"]) for item in forms if item["kind"] == "original"), "")
-    return standard, original
+def sentence_filters(selection: Selection, requirements: Sequence[TierRequirement]) -> list[str]:
+    """Return the conditions on sentence_data that a key range cannot express."""
+    filters = [selection.in_scopes("s.scope")] if selection.by_dialect else []
+    bits = 0
+    for requirement in requirements:
+        bits |= _REQUIRED_EVIDENCE[requirement]
+    if bits:
+        filters.append(f"s.evidence & {bits} = {bits}")
+    return filters
+
+
+def _bounded_text(value: str, maximum: int) -> tuple[str, bool]:
+    if len(value) <= maximum:
+        return value, False
+    return f"{value[: maximum - 1]}…", True
+
+
+def _tier_rows(
+    connection: sqlite3.Connection, table: str, keys: str, match: Match | None
+) -> dict[int, list[sqlite3.Row]]:
+    """Read each sentence's own rows, plus the W and M rows that hold the match."""
+    hit, parameters = "0", []
+    if match:
+        hit, parameters = holds_needle("COALESCE(r.normalized, r.text)"), [match.needle]
+        if match.translation_language:
+            hit += " AND a.xml_lang = ?"
+            parameters.append(match.translation_language)
+    rows: defaultdict[int, list[sqlite3.Row]] = defaultdict(list)
+    for row in connection.execute(
+        f"SELECT k.value AS sentence, r.level, r.position, r.text, a.kind, a.xml_lang, "
+        f"a.version, {hit} AS hit "
+        f"FROM json_each(?) k CROSS JOIN {table} r ON {children('r', 'k.value')} "
+        "CROSS JOIN annotations a ON a.key = r.annotation WHERE r.level = 1 OR hit",
+        (*parameters, keys),
+    ):
+        rows[row["sentence"]].append(row)
+    return rows
+
+
+def _match_evidence(rows: Sequence[sqlite3.Row], match: Match) -> tuple[list[dict[str, str]], bool]:
+    hits = [row for row in rows if row["hit"]]
+    hits.sort(key=lambda row: (row["level"], row["position"]))
+    truncated = len(hits) > SUMMARY_MATCH_LIMIT
+    evidence = []
+    for row in hits[:SUMMARY_MATCH_LIMIT]:
+        text, shortened = match_snippet(row["text"], match.query, SUMMARY_TRANSLATION_MAX_CHARS)
+        truncated = truncated or shortened
+        evidence.append(
+            {
+                "tier": LEVELS[row["level"]],
+                "field": "form" if match.direction == "formosan" else "translation",
+                "text": text,
+                "xml_lang": row["xml_lang"],
+                "kind": row["kind"],
+            }
+        )
+    return evidence, truncated
 
 
 def sentence_summaries(
     connection: sqlite3.Connection,
-    rows: Sequence[dict[str, Any]],
-    match_evidence: Mapping[str, Sequence[dict[str, Any]]] | None = None,
-    match_evidence_truncated: set[str] | None = None,
-    query: str = "",
+    keys: Sequence[int],
+    query: str,
+    match: Match | None = None,
 ) -> list[dict[str, Any]]:
-    if not rows:
-        return []
-    identifiers = [str(row["id"]) for row in rows]
-    placeholders = ",".join("?" for _ in identifiers)
-    forms: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    translations: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    audio_counts: dict[str, int] = defaultdict(int)
-    for row in connection.execute(
-        f"SELECT owner_id, text, kind, position FROM forms "
-        f"WHERE owner_type = 'sentence' AND owner_id IN ({placeholders}) ORDER BY position",
-        identifiers,
-    ):
-        forms[str(row["owner_id"])].append(dict(row))
-    for row in connection.execute(
-        f"SELECT owner_id, text, xml_lang, kind, version, position FROM translations "
-        f"WHERE owner_type = 'sentence' AND owner_id IN ({placeholders}) ORDER BY position",
-        identifiers,
-    ):
-        translations[str(row["owner_id"])].append(dict(row))
-    for row in connection.execute(
-        f"SELECT ts.sentence_id, COUNT(*) AS count FROM audio a "
-        f"JOIN tier_scope_view ts ON ts.owner_type = a.owner_type AND ts.owner_id = a.owner_id "
-        f"WHERE ts.sentence_id IN ({placeholders}) GROUP BY ts.sentence_id",
-        identifiers,
-    ):
-        audio_counts[str(row["sentence_id"])] = int(row["count"])
-
-    evidence_by_sentence = match_evidence or {}
-    truncated_evidence = match_evidence_truncated or set()
+    """Summarize sentences in the given order, with the values that matched when asked."""
+    encoded = json.dumps(list(keys))
+    searched = match.direction if match else None
+    forms = _tier_rows(connection, "form_data", encoded, match if searched == "formosan" else None)
+    translations = _tier_rows(
+        connection, "translation_data", encoded, match if searched == "translation" else None
+    )
     result = []
-    for row in rows:
-        identifier = str(row["id"])
-        standard, original = _forms_by_kind(forms[identifier])
-        standard, standard_truncated = match_snippet(standard, query, SUMMARY_FORM_MAX_CHARS)
-        original, original_truncated = match_snippet(original, query, SUMMARY_FORM_MAX_CHARS)
-        sentence_translations = translations[identifier]
-        summary_translations = []
-        translation_truncated = len(sentence_translations) > SUMMARY_TRANSLATION_LIMIT
-        for item in sentence_translations[:SUMMARY_TRANSLATION_LIMIT]:
-            summary = dict(item)
-            summary["text"], shortened = match_snippet(
-                str(item["text"]), query, SUMMARY_TRANSLATION_MAX_CHARS
+    for row in connection.execute(
+        "SELECT s.key, 'sentence_' || lower(hex(s.hash)) AS id, t.id AS text_id, s.xml_id, "
+        "s.key - s.text_key - 1 AS position, s.token_count, t.corpus_id, t.language_id, "
+        "t.language, t.dialect, t.source_path, t.citation, s.audio_count "
+        "FROM json_each(?) k CROSS JOIN sentence_data s ON s.key = k.value "
+        "CROSS JOIN texts t ON t.key = s.text_key",
+        (encoded,),
+    ):
+        summary = dict(row)
+        key = summary.pop("key")
+        summary["citation"], truncated = _bounded_text(summary["citation"], CITATION_MAX_CHARS)
+        own_forms = [item for item in forms[key] if item["level"] == 1]
+        for kind in ("standard", "original"):
+            text = next((item["text"] for item in own_forms if item["kind"] == kind), "")
+            summary[kind], shortened = match_snippet(text, query, SUMMARY_FORM_MAX_CHARS)
+            truncated = truncated or shortened
+        own_translations = [item for item in translations[key] if item["level"] == 1]
+        truncated = truncated or len(own_translations) > SUMMARY_TRANSLATION_LIMIT
+        shown = []
+        for item in own_translations[:SUMMARY_TRANSLATION_LIMIT]:
+            text, shortened = match_snippet(item["text"], query, SUMMARY_TRANSLATION_MAX_CHARS)
+            truncated = truncated or shortened
+            shown.append(
+                {"text": text, **{name: item[name] for name in ("xml_lang", "kind", "version")}}
             )
-            translation_truncated = translation_truncated or shortened
-            summary_translations.append(summary)
-        summary_row = dict(row)
-        summary_row["citation"], citation_truncated = _bounded_text(row.get("citation", ""), 800)
+        evidence: list[dict[str, str]] = []
+        if match:
+            rows = forms[key] if searched == "formosan" else translations[key]
+            evidence, shortened = _match_evidence(rows, match)
+            truncated = truncated or shortened
         result.append(
             {
-                **summary_row,
-                "standard": standard,
-                "original": original,
-                "translations": summary_translations,
-                "translation_count": len(sentence_translations),
-                "match_evidence": list(evidence_by_sentence.get(identifier, ())),
-                "summary_truncated": (
-                    standard_truncated
-                    or original_truncated
-                    or translation_truncated
-                    or citation_truncated
-                    or identifier in truncated_evidence
-                ),
-                "audio_count": audio_counts[identifier],
+                **summary,
+                "translations": shown,
+                "translation_count": len(own_translations),
+                "match_evidence": evidence,
+                "summary_truncated": truncated,
             }
         )
     return result
-
-
-def reverse_dictionary_evidence(
-    connection: sqlite3.Connection,
-    *,
-    headwords: Sequence[str],
-    language_id: str,
-    corpus_id: str | None,
-    dialect: str | None,
-    translation_language: str | None,
-    query: str,
-    match: MatchMode,
-) -> dict[str, list[dict[str, Any]]]:
-    if not headwords:
-        return {}
-
-    requested = ", ".join("(?)" for _ in headwords)
-    term_clauses, term_parameters = scope_clauses(language_id, corpus_id, dialect, alias="d")
-    match_parameters: tuple[str, ...]
-    if match == "contains" and len(query) < 3:
-        match_clause = "d.normalized LIKE ? ESCAPE '\\'"
-        match_parameters = (f"%{escape_like(query)}%",)
-    else:
-        match_clause, match_parameters = match_predicate(
-            "d.normalized", query, match, "translation"
-        )
-    term_clauses.append(match_clause)
-    term_parameters.extend(match_parameters)
-    if translation_language:
-        term_clauses.append("d.xml_lang = ?")
-        term_parameters.append(translation_language)
-    evidence_clauses, evidence_parameters = scope_clauses(language_id, corpus_id, dialect)
-    rows = connection.execute(
-        f"""
-        WITH requested(headword) AS (VALUES {requested}),
-        matched_terms AS MATERIALIZED (
-          SELECT DISTINCT d.headword, d.normalized, d.xml_lang
-          FROM reverse_dictionary_terms d
-          JOIN requested r ON r.headword = d.headword
-          WHERE {" AND ".join(term_clauses)}
-        ),
-        candidates AS (
-          SELECT mt.headword, ts.sentence_id, tr.owner_id, t.corpus_id,
-                 tr.text AS matched_text, tr.xml_lang AS matched_xml_lang,
-                 tr.position AS matched_position, t.source_path,
-                 s.position AS sentence_position
-          FROM matched_terms mt
-          JOIN translations tr
-            ON tr.normalized = mt.normalized AND tr.xml_lang = mt.xml_lang
-          JOIN tier_scope_view ts
-            ON ts.owner_type = tr.owner_type AND ts.owner_id = tr.owner_id
-          JOIN sentences s ON s.id = ts.sentence_id
-          JOIN texts t ON t.id = s.parent_id
-          WHERE {" AND ".join(evidence_clauses)}
-            AND (
-              (tr.owner_type <> 'sentence' AND EXISTS (
-                SELECT 1 FROM forms matched_form
-                WHERE matched_form.owner_type = tr.owner_type
-                  AND matched_form.owner_id = tr.owner_id
-                  AND matched_form.normalized = mt.headword
-              ))
-              OR (tr.owner_type = 'word' AND EXISTS (
-                SELECT 1 FROM tokens matched_token
-                WHERE matched_token.word_id = tr.owner_id
-                  AND matched_token.sentence_id = s.id
-                  AND matched_token.normalized = mt.headword
-              ))
-              OR (tr.owner_type = 'sentence' AND s.token_count = 1 AND EXISTS (
-                SELECT 1 FROM tokens matched_token
-                WHERE matched_token.sentence_id = s.id
-                  AND matched_token.normalized = mt.headword
-              ))
-            )
-        ),
-        ranked AS (
-          SELECT *, ROW_NUMBER() OVER (
-            PARTITION BY headword
-            ORDER BY source_path, sentence_position, matched_position,
-                     matched_text, sentence_id, owner_id
-          ) AS evidence_rank
-          FROM candidates
-        )
-        SELECT headword, sentence_id, owner_id, corpus_id, matched_text,
-               matched_xml_lang, matched_position
-        FROM ranked
-        WHERE evidence_rank <= ?
-        ORDER BY headword, evidence_rank
-        """,
-        (
-            *headwords,
-            *term_parameters,
-            *evidence_parameters,
-            DICTIONARY_MEANING_LIMIT + 1,
-        ),
-    )
-    evidence: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in rows:
-        item = dict(row)
-        evidence[str(item.pop("headword"))].append(item)
-    return dict(evidence)
-
-
-def summarize_dictionary_evidence(
-    evidence: dict[str, Any],
-    examples_by_id: Mapping[str, dict[str, Any]],
-    query: str,
-) -> dict[str, Any]:
-    examples = sorted(
-        [examples_by_id[identifier] for identifier in evidence["sentence_ids"]],
-        key=lambda row: (row["source_path"], row["position"], row["id"]),
-    )
-    meaning_rows = evidence["meanings"]
-    truncated = evidence["truncated"] or len(meaning_rows) > DICTIONARY_MEANING_LIMIT
-    meanings = []
-    for row in meaning_rows[:DICTIONARY_MEANING_LIMIT]:
-        value, shortened = match_snippet(str(row["text"]), query, DICTIONARY_VALUE_MAX_CHARS)
-        meanings.append({"text": value, "xml_lang": str(row["xml_lang"])})
-        truncated = truncated or shortened
-    pronunciations, shortened = _bounded_values(
-        evidence["pronunciations"],
-        maximum_items=DICTIONARY_PRONUNCIATION_LIMIT,
-        maximum_chars=DICTIONARY_VALUE_MAX_CHARS,
-    )
-    truncated = truncated or shortened
-    rows, matched, entries = evidence["rows"], evidence["matched"], evidence["entries"]
-    raw_variants = list(dict.fromkeys(str(row["value"]) for row in rows if row.get("value")))
-    variants, shortened = _bounded_values(
-        raw_variants,
-        maximum_items=8,
-        maximum_chars=DICTIONARY_VALUE_MAX_CHARS,
-    )
-    return {
-        "meanings": meanings,
-        "pronunciations": pronunciations,
-        "variants": variants,
-        "corpus_ids": list(
-            dict.fromkeys(str(row["corpus_id"]) for row in (*matched, *entries, *rows))
-        ),
-        "examples": examples,
-        "summary_truncated": truncated
-        or shortened
-        or any(bool(example["summary_truncated"]) for example in examples),
-    }
-
-
-def tier_requirement_clauses(clauses: list[str], requirements: Sequence[TierRequirement]) -> None:
-    if "translation" in requirements:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM translations tr JOIN tier_scope_view ts "
-            "ON ts.owner_type = tr.owner_type AND ts.owner_id = tr.owner_id "
-            "WHERE ts.sentence_id = s.id)"
-        )
-    if "audio" in requirements:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM audio a JOIN tier_scope_view ts "
-            "ON ts.owner_type = a.owner_type AND ts.owner_id = a.owner_id "
-            "WHERE ts.sentence_id = s.id)"
-        )
-    if "phonology" in requirements:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM phonology p JOIN tier_scope_view ts "
-            "ON ts.owner_type = p.owner_type AND ts.owner_id = p.owner_id "
-            "WHERE ts.sentence_id = s.id)"
-        )
-    if "interlinear" in requirements:
-        clauses.append("EXISTS (SELECT 1 FROM words w WHERE w.parent_id = s.id)")
-    if "unclear" in requirements:
-        clauses.append(
-            "(EXISTS (SELECT 1 FROM forms f JOIN tier_scope_view ts "
-            "ON ts.owner_type = f.owner_type AND ts.owner_id = f.owner_id "
-            "WHERE ts.sentence_id = s.id AND f.unclear > 0) "
-            "OR EXISTS (SELECT 1 FROM phonology p JOIN tier_scope_view ts "
-            "ON ts.owner_type = p.owner_type AND ts.owner_id = p.owner_id "
-            "WHERE ts.sentence_id = s.id AND p.unclear > 0) "
-            "OR EXISTS (SELECT 1 FROM translations tr JOIN tier_scope_view ts "
-            "ON ts.owner_type = tr.owner_type AND ts.owner_id = tr.owner_id "
-            "WHERE ts.sentence_id = s.id AND tr.unclear > 0))"
-        )
-
-
-def concordance_match_evidence(
-    connection: sqlite3.Connection,
-    *,
-    sentence_ids: Sequence[str],
-    normalized: str,
-    direction: SearchDirection,
-    translation_language: str | None,
-    match: MatchMode,
-) -> tuple[dict[str, list[dict[str, str]]], set[str]]:
-    if not sentence_ids:
-        return {}, set()
-    placeholders = ",".join("?" for _ in sentence_ids)
-    if direction == "translation":
-        table = "translations"
-        alias = "tr"
-        field = "translation"
-        xml_lang = "tr.xml_lang"
-        language_clause = " AND tr.xml_lang = ?" if translation_language else ""
-        language_parameters: tuple[object, ...] = (
-            (translation_language,) if translation_language else ()
-        )
-        vocabulary: Literal["formosan", "translation"] = "translation"
-    else:
-        table = "forms"
-        alias = "f"
-        field = "form"
-        xml_lang = "''"
-        language_clause = ""
-        language_parameters = ()
-        vocabulary = "formosan"
-    match_parameters: tuple[str, ...]
-    if match == "contains":
-        # The primary search has already reduced this query to the visible
-        # sentence IDs. Scanning their bounded tier rows is substantially
-        # cheaper than resolving the global trigram vocabulary again.
-        match_clause = f"{alias}.normalized LIKE ? ESCAPE '\\'"
-        match_parameters = (f"%{escape_like(normalized)}%",)
-    else:
-        match_clause, match_parameters = match_predicate(
-            f"{alias}.normalized", normalized, match, vocabulary
-        )
-    tier_order = f"CASE {alias}.owner_type WHEN 'sentence' THEN 0 WHEN 'word' THEN 1 ELSE 2 END"
-    rows = connection.execute(
-        f"""
-        SELECT sentence_id, tier, field, text, xml_lang, kind, match_count
-        FROM (
-          SELECT ts.sentence_id, {alias}.owner_type AS tier, ? AS field,
-                 {alias}.text, {xml_lang} AS xml_lang, {alias}.kind,
-                 COUNT(*) OVER (PARTITION BY ts.sentence_id) AS match_count,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY ts.sentence_id
-                   ORDER BY {tier_order}, {alias}.position, {alias}.id
-                 ) AS match_rank
-          FROM {table} {alias}
-          JOIN tier_scope_view ts
-            ON ts.owner_type = {alias}.owner_type AND ts.owner_id = {alias}.owner_id
-          WHERE ts.sentence_id IN ({placeholders})
-            {language_clause} AND {match_clause}
-        )
-        WHERE match_rank <= ?
-        ORDER BY sentence_id, match_rank
-        """,
-        (
-            field,
-            *sentence_ids,
-            *language_parameters,
-            *match_parameters,
-            SUMMARY_MATCH_LIMIT,
-        ),
-    )
-    evidence: dict[str, list[dict[str, str]]] = defaultdict(list)
-    truncated: set[str] = set()
-    for raw in rows:
-        row = dict(raw)
-        sentence_id = str(row["sentence_id"])
-        text, shortened = match_snippet(str(row["text"]), normalized, SUMMARY_TRANSLATION_MAX_CHARS)
-        evidence[sentence_id].append(
-            {
-                "tier": str(row["tier"]),
-                "field": str(row["field"]),
-                "text": text,
-                "xml_lang": str(row["xml_lang"]),
-                "kind": str(row["kind"]),
-            }
-        )
-        if shortened or int(row["match_count"]) > SUMMARY_MATCH_LIMIT:
-            truncated.add(sentence_id)
-    return dict(evidence), truncated

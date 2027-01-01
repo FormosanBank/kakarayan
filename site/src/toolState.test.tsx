@@ -1,6 +1,6 @@
 import {act, cleanup, fireEvent, render, screen} from "@testing-library/react";
 
-import {concordance, datasetPreview, translationLanguages} from "./apiClient";
+import {concordance, datasetPreview} from "./apiClient";
 import type * as ApiClient from "./apiClient";
 import {DatasetBuilder} from "./components/DatasetBuilder";
 import {SearchTool} from "./components/SearchTool";
@@ -11,7 +11,7 @@ import {appFixture} from "./test/fixtures";
 
 vi.mock("./apiClient", async (original) => ({
   ...await original<typeof ApiClient>(),
-  datasetPreview: vi.fn(), translationLanguages: vi.fn(), concordance: vi.fn(),
+  datasetPreview: vi.fn(), concordance: vi.fn(),
 }));
 
 const data = appFixture();
@@ -22,7 +22,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   window.history.replaceState(null, "", "/kakarayan/research?language=lang_amis");
-  vi.mocked(translationLanguages).mockResolvedValue([{xml_lang: "eng", records: 2}, {xml_lang: "zho", records: 1}]);
   vi.mocked(datasetPreview).mockImplementation(async (_release, params) => ({
     release_id: data.meta.release_id, record_level: "sentence", complete_fields: params.get("complete_fields") === "true",
     estimated_rows: 2000, selected_rows: Math.min(2000, Number(params.get("selection_rows"))),
@@ -34,7 +33,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 async function mount(tool: "builder" | "search" = "builder") {
   await act(async () => {
     render(<I18nProvider><RoutingProvider>{tool === "builder"
-      ? <DatasetBuilder data={data} /> : <SearchTool data={data} kind="sentences" />}
+      ? <DatasetBuilder data={data} /> : <SearchTool data={data} kind="sentences" draftRef={{current: ""}} />}
     </RoutingProvider></I18nProvider>);
   });
 }
@@ -87,28 +86,39 @@ it("ignores a cancelled preview even if the transport resolves late", async () =
   expect(screen.getByText("Preview cancelled")).toBeVisible();
 });
 
-it("restores search requirements from URLs and keeps translation intent on facet failure", async () => {
+it("runs a linked search once without adding history and follows browser history", async () => {
   window.history.replaceState(null, "", "/kakarayan/lookup?type=sentences&language=lang_amis&direction=translation&target=zho&q=父親&require=audio&require=translation");
-  vi.mocked(translationLanguages).mockRejectedValueOnce(new Error("network unavailable"));
   vi.mocked(concordance).mockResolvedValue({release_id: data.meta.release_id, items: [], next_cursor: null});
+  const entries = window.history.length;
   await mount("search");
+  await tick(1);
   expect(screen.getByLabelText("Search text language")).toHaveValue("translation:zho");
   expect(screen.getByRole("checkbox", {name: "audio"})).toBeChecked();
-  expect(screen.getByRole("button", {name: "Search"})).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", {name: "Retry"}));
-  await tick(1);
-  fireEvent.click(screen.getByRole("button", {name: "Search"}));
-  await tick(1);
+  expect(concordance).toHaveBeenCalledTimes(1);
   expect(concordance).toHaveBeenCalledWith(data.meta.release_id, expect.objectContaining({
     q: "父親", direction: "translation", translationLanguage: "zho", requirements: ["translation", "audio"],
   }), expect.any(AbortSignal));
   expect(new URLSearchParams(window.location.search).getAll("require")).toEqual(["translation", "audio"]);
+  expect(window.history.length).toBe(entries);
   await act(async () => {
     window.history.pushState(null, "", "/kakarayan/lookup?type=sentences&language=lang_atayal&q=hello&mode=prefix");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
+  await tick(1);
   expect(screen.getByLabelText("Formosan language")).toHaveValue("lang_atayal");
   expect(screen.getByLabelText("Atayal word or phrase")).toHaveValue("hello");
   expect(screen.getByRole("radio", {name: "Prefix"})).toBeChecked();
   expect(screen.getByRole("checkbox", {name: "audio"})).not.toBeChecked();
+  expect(concordance).toHaveBeenCalledTimes(2);
+  expect(concordance).toHaveBeenLastCalledWith(data.meta.release_id, expect.objectContaining({
+    q: "hello", languageId: "lang_atayal", match: "prefix", direction: "formosan",
+  }), expect.any(AbortSignal));
+});
+
+it("does not search while the visitor is still typing a new query", async () => {
+  window.history.replaceState(null, "", "/kakarayan/lookup?type=sentences&language=lang_amis");
+  await mount("search");
+  fireEvent.change(screen.getByLabelText("Amis word or phrase"), {target: {value: "li"}});
+  await tick();
+  expect(concordance).not.toHaveBeenCalled();
 });

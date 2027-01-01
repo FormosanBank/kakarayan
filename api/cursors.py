@@ -45,6 +45,8 @@ def decode_cursor(cursor: str | None, fingerprint: str) -> list[CursorValue] | N
                 not isinstance(item, str | int | float)
                 or isinstance(item, bool)
                 or (isinstance(item, float) and not math.isfinite(item))
+                # SQLite integers have 64 bits, and a page starts one past its cursor.
+                or (isinstance(item, int) and abs(item) >= 2**62)
                 for item in value["p"]
             )
         ):

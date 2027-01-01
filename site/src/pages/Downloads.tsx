@@ -21,7 +21,7 @@ interface Artifact {
   language_ids: string[];
   corpus_ids: string[];
   tiers: string[];
-  compression?: "xz";
+  compression?: "zstd";
   content_bytes?: number;
   content_sha256?: string;
 }
@@ -32,7 +32,7 @@ interface DownloadsCatalog {
 }
 
 const CURATED_DOWNLOAD_PATHS = [
-  "formosanbank.sqlite.xz",
+  "formosanbank.sqlite.zst",
   "prepared/csv-tables.zip",
   "prepared/hierarchical-jsonl.zip",
   "prepared/formosanbank-cldf.zip",
@@ -227,7 +227,8 @@ export function Downloads({data}: {data: AppData}) {
                     </dl>
                     <pre>
                       {`curl -L --fail --output '${fileName(artifact.path)}' '${artifact.download_url}'\n` +
-                        `printf '%s  %s\\n' '${artifact.sha256}' '${fileName(artifact.path)}' | sha256sum --check -`}
+                        `printf '%s  %s\\n' '${artifact.sha256}' '${fileName(artifact.path)}' | sha256sum --check -` +
+                        (artifact.compression === "zstd" ? `\nzstd -d '${fileName(artifact.path)}'` : "")}
                     </pre>
                   </details>
                   <details>

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import urllib.parse
-from contextlib import closing
-from dataclasses import dataclass
+from contextlib import AbstractContextManager, closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,27 +18,34 @@ _SUPPORTED_SCHEMA_VERSION = "1.0.0"
 REQUIRED_DATABASE_TABLES = frozenset(
     {
         "texts",
-        "sentences",
-        "words",
-        "morphemes",
-        "forms",
-        "phonology",
-        "translations",
-        "audio",
-        "tokens",
-        "publication_metadata",
-        "tier_scope",
-        "dictionary_terms",
-        "dictionary_entries",
-        "formosan_sentence_terms",
-        "translation_sentence_terms",
-        "reverse_dictionary_terms",
-        "formosan_vocabulary",
-        "formosan_vocabulary_fts",
-        "translation_vocabulary",
-        "translation_vocabulary_fts",
+        "sentence_data",
+        "word_data",
+        "morpheme_data",
+        "form_data",
+        "phonology_data",
+        "translation_data",
+        "audio_data",
+        "token_data",
+        "annotations",
+        "languages",
+        "scopes",
+        "headwords",
+        "headword_forms",
+        "headword_sentences",
+        "headword_glosses",
+        "headword_definitions",
+        "headword_pronunciations",
+        "search_languages",
+        "headword_search",
+        "formosan_search",
+        "formosan_grams",
+        "translation_search",
+        "translation_grams",
+        "gloss_search",
+        "gloss_grams",
         "summary_cache",
         "translation_language_cache",
+        "publication_metadata",
     }
 )
 
@@ -69,6 +76,9 @@ def readonly_connection(
     )
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA query_only=ON")
+    # The read model has the indexes its queries need and no planner statistics. Without
+    # this, SQLite may build a temporary index instead of reading a key range.
+    connection.execute("PRAGMA automatic_index=OFF")
     if cache_mib is not None:
         connection.execute(f"PRAGMA cache_size=-{cache_mib * 1024}")
     if mmap_mib is not None:
@@ -76,6 +86,10 @@ def readonly_connection(
     if cache_mib is not None or mmap_mib is not None:
         connection.execute("PRAGMA temp_store=MEMORY")
     return connection
+
+
+def open_release(path: Path) -> AbstractContextManager[sqlite3.Connection]:
+    return closing(readonly_connection(path))
 
 
 def _load_manifest(path: Path) -> dict[str, Any]:
@@ -105,7 +119,7 @@ def _fast_database_check(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ReleaseError(f"SQLite release does not exist: {path}")
     try:
-        with closing(readonly_connection(path)) as connection:
+        with open_release(path) as connection:
             table_names = {
                 row[0]
                 for row in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
@@ -126,6 +140,26 @@ def _fast_database_check(path: Path) -> dict[str, Any]:
     if meta.get("read_model_version") != READ_MODEL_VERSION:
         raise ReleaseError("SQLite read model is incompatible with this API image")
     return metadata
+
+
+def load_previous_release(settings: Settings, current: ReleaseState) -> ReleaseState | None:
+    """Return the retained release before this one, if this API can still serve it."""
+    directory = settings.previous_directory
+    if directory is None or not directory.is_dir():
+        return None
+    try:
+        state = load_release(
+            replace(
+                settings,
+                manifest_path=directory / "release-manifest.json",
+                database_path=directory / "formosanbank.sqlite",
+                expected_sha256=None,
+            )
+        )
+    except ReleaseError:
+        # A release from an older read model is only useful for a rollback.
+        return None
+    return state if state.manifest["release_id"] != current.manifest["release_id"] else None
 
 
 def load_release(settings: Settings) -> ReleaseState:
@@ -150,13 +184,13 @@ def load_release(settings: Settings) -> ReleaseState:
         (
             item
             for item in manifest.get("artifacts", [])
-            if item.get("path") in {"formosanbank.sqlite", "formosanbank.sqlite.xz"}
+            if item.get("path") in {"formosanbank.sqlite", "formosanbank.sqlite.zst"}
         ),
         {},
     )
     manifest_checksum = (
         artifact.get("content_sha256")
-        if artifact.get("compression") == "xz"
+        if artifact.get("compression") == "zstd"
         else artifact.get("sha256")
     )
     if configured_checksum and manifest_checksum != configured_checksum:

@@ -116,4 +116,9 @@ def test_contract_sample_covers_every_record_shape_and_passes(
         return 1.0, response.content
 
     monkeypatch.setattr("api.benchmark._request", through_app)
-    assert check_requests("http://test", requests) == []
+    sample = check_requests("http://test", requests, {"maximum_p95_ms": 1})
+    assert sample["requests"] == len(requests)
+    assert sample["failures"] == []
+    monkeypatch.setattr("api.benchmark._request", lambda *_: (1.0, b""))
+    slow = check_requests("http://test", requests[:1], {"maximum_p95_ms": 0.5})
+    assert slow["failures"] == ["sampled p95_ms 1.0 exceeds 0.5"]

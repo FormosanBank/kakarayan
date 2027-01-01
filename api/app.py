@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
@@ -42,16 +43,11 @@ from api.limits import (
     SUMMARY_MAX_ROWS,
 )
 from api.lookup import SearchDirection, SearchScope, TierRequirement
-from api.release import ReleaseError, load_release
+from api.pool import QueryBudget, QuerySlots, QueryWorkload, use_query_budget
+from api.release import ReleaseError, load_previous_release, load_release
 from api.search import MatchMode
 from api.security import PerIpRateLimiter, RateDecision, RatePolicy
-from api.store import (
-    CorpusStore,
-    FrequencySort,
-    QueryBudget,
-    QueryWorkload,
-    use_query_budget,
-)
+from api.store import CorpusStore, FrequencySort
 from api.streaming import StreamProgress, controlled_chunks
 from api.telemetry import RequestTelemetry
 
@@ -122,32 +118,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.store = None
-        app.state.startup_error = None
+        app.state.stores = {}
         started = time.perf_counter()
         try:
             state = await asyncio.to_thread(load_release, configured)
-            app.state.store = CorpusStore(
-                state,
-                configured.query_step_limit,
-                configured.query_concurrency,
-                configured.query_queue_wait_seconds,
-                configured.query_timeout_seconds,
-                analytical_query_concurrency=configured.analytical_query_concurrency,
-                sqlite_cache_mib=configured.sqlite_cache_mib,
-                sqlite_mmap_mib=configured.sqlite_mmap_mib,
-            )
+            previous = await asyncio.to_thread(load_previous_release, configured, state)
+            slots = QuerySlots(configured)
+            current = CorpusStore(state, configured, slots)
+            app.state.stores[current.release_id] = current
+            if previous:
+                # Only open pages need the previous release. It never blocks the current one.
+                with suppress(sqlite3.Error):
+                    opened = CorpusStore(previous, configured, slots)
+                    app.state.stores[opened.release_id] = opened
+            app.state.store = current
             _record(
                 "startup",
                 status="ready",
                 release_id=state.manifest["release_id"],
+                releases=list(app.state.stores),
                 query_concurrency=configured.query_concurrency,
                 analytical_query_concurrency=configured.analytical_query_concurrency,
                 sqlite_cache_mib=configured.sqlite_cache_mib,
                 sqlite_mmap_mib=configured.sqlite_mmap_mib,
                 duration_ms=round((time.perf_counter() - started) * 1000),
             )
+            threading.Thread(target=current.warm, name="warm", daemon=True).start()
         except (OSError, ValueError, ReleaseError, sqlite3.Error) as error:
-            app.state.startup_error = str(error)
             _record(
                 "startup",
                 status="failed",
@@ -157,10 +154,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            current = getattr(app.state, "store", None)
-            if isinstance(current, CorpusStore):
-                await asyncio.to_thread(current.close)
             app.state.store = None
+            for opened in app.state.stores.values():
+                await asyncio.to_thread(opened.close)
 
     app = FastAPI(
         title="Kakarayan FormosanBank API",
@@ -180,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=list(configured.cors_origins),
         allow_credentials=False,
         allow_methods=["GET"],
+        # Site versions cached before January 2027 still send the client header.
         allow_headers=["Accept", "If-None-Match", "X-Kakarayan-Client"],
         expose_headers=[
             "Retry-After",
@@ -261,8 +258,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["X-RateLimit-Limit"] = str(decision.limit)
             response.headers["X-RateLimit-Remaining"] = str(decision.remaining)
             response.headers["X-RateLimit-Scope"] = decision.scope
-        current = getattr(request.app.state, "store", None)
-        release_id = current.release_id if isinstance(current, CorpusStore) else None
+        current = getattr(request.state, "store", None) or request.app.state.store
+        release_id = current.release_id if current else None
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         failure_code = response.headers.get(_FAILURE_HEADER)
@@ -279,17 +276,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestTelemetry)
 
     def store(request: Request) -> CorpusStore:
-        current = getattr(request.app.state, "store", None)
-        if not isinstance(current, CorpusStore):
+        current: CorpusStore | None = request.app.state.store
+        if current is None:
             raise ApiError(
                 503, "service_not_ready", "The release has not passed startup validation"
             )
         return current
 
     def release_store(request: Request, release_id: str) -> CorpusStore:
-        current = store(request)
-        current.require_release(release_id)
-        return current
+        store(request)
+        requested: CorpusStore | None = request.app.state.stores.get(release_id)
+        if requested is None:
+            raise ApiError(404, "release_not_found", "The requested release is not active")
+        request.state.store = requested
+        return requested
 
     async def run_query[ResultT](
         request: Request,
@@ -332,7 +332,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "alive"}
 
     @app.get("/readyz", tags=["service"], response_model=Ready)
-    def ready(request: Request, response: Response) -> dict[str, str | int | None]:
+    def ready(request: Request, response: Response) -> dict[str, object]:
         current = store(request)
         current.check_ready()
         response.headers["Cache-Control"] = "no-store"
@@ -340,6 +340,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ready",
             "release_id": current.release_id,
             "read_model_version": READ_MODEL_VERSION,
+            "releases": list(request.app.state.stores),
             "image_commit": os.environ.get("KAKARAYAN_IMAGE_COMMIT") or None,
         }
 

@@ -6,6 +6,7 @@ readme = "README.md"
 license = "CC-BY-NC-4.0"
 requires-python = "==3.13.*"
 dependencies = [
+    "backports-zstd>=1.9,<2 ; python_full_version < '3.14'",
     "fastapi>=0.116,<1",
     "uvicorn[standard]>=0.35,<1",
 ]
@@ -14,7 +15,7 @@ dependencies = [
 publisher = [
     "jsonschema>=4.23",
     "lxml>=5.0",
-    "pyarrow>=20,<27",
+    "pyarrow>=20,<28",
     "pycldf>=1.43,<3",
 ]
 dev = [

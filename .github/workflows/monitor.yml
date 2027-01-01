@@ -27,7 +27,7 @@ jobs:
         run: |
           set +e
           release=$(curl -fsS --max-time 20 https://formosanbank.github.io/kakarayan/api/v1/meta.json | jq -er .release_id) \
-            && curl -fsS --max-time 20 "$API/readyz" | jq -e --arg r "$release" '.status == "ready" and .release_id == $r' \
+            && curl -fsS --max-time 20 "$API/readyz" | jq -e --arg r "$release" '.status == "ready" and (.releases | index($r) != null)' \
             && curl -fsS --max-time 20 "$API/v1/releases/$release/dictionary?q=mama&language_id=lang_amis&match=exact" > /dev/null
           echo "healthy=$([[ $? == 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
