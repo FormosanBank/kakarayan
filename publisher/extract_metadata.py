@@ -13,7 +13,7 @@ from typing import Any
 
 from jsonschema.exceptions import ValidationError
 
-from publisher.build import BuildError, validate_document
+from publisher.documents import BuildError, validate_document
 
 MAX_FILES = 100
 MAX_FILE_BYTES = 2 * 1024 * 1024

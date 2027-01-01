@@ -20,7 +20,8 @@ from api.prepare_release import prepare_release
 from api.release import load_release
 from api.search import MatchMode
 from api.store import CorpusStore, DatasetStream
-from publisher.build import BuildError, build_release
+from publisher.build import build_release
+from publisher.documents import BuildError
 
 ExportFormat = Literal["csv", "tsv", "jsonl"]
 

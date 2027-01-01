@@ -111,6 +111,9 @@ def test_headword_definitions_survive_frequent_earlier_sentences(settings, publi
         assert [meaning["text"] for meaning in scoped["items"][0]["meanings"]] == ["hand", "五"]
         chinese = client.get(url, params={**query, "translation_language": "zho"}).json()
         assert chinese["items"][0]["meanings"][0] == {"text": "五", "xml_lang": "zho"}
+        # Nothing is in French, so the entry shows what it has and says in which language.
+        french = client.get(url, params={**query, "translation_language": "fra"}).json()
+        assert french["items"][0]["meanings"] == item["meanings"]
 
 
 def test_exact_matches_lead_and_common_words_come_first(settings, public_repo, tmp_path):
@@ -138,6 +141,33 @@ def test_exact_matches_lead_and_common_words_come_first(settings, public_repo, t
         # The fixture corpus adds lima and rima. Equally common words are in alphabetical order.
         everything = ["'a'am", "nanom", "lima", "nanomen", "ranom", "rima"]
         assert words("m", "contains", "formosan") == everything
+
+
+def test_sentences_with_the_complete_word_come_first(settings, public_repo, tmp_path):
+    rows = [
+        (form, _sense("story")) for form in ("malima ako", "lima ako", "limaay ako", "ako lima")
+    ]
+    with _corpora(settings, public_repo, tmp_path, {"Words": rows}) as (client, url):
+        url = url.replace("/dictionary", "/concordance")
+
+        def sentences(**changes):
+            found, cursor = [], None
+            while True:  # One result per page, so every page boundary is crossed.
+                query = {"q": "lima", "match": "contains", "corpus_id": "corpus_words"}
+                query |= {"language_id": "lang_amis", "limit": 1, **changes}
+                page = client.get(url, params=query | ({"cursor": cursor} if cursor else {}))
+                found += [item["original"] for item in page.json()["items"]]
+                cursor = page.json()["next_cursor"]
+                if not cursor:
+                    return found
+
+        assert sentences() == ["lima ako", "ako lima", "malima ako", "limaay ako"]
+        assert sentences(match="prefix") == ["lima ako", "ako lima", "limaay ako"]
+        assert sentences(match="exact") == ["lima ako", "ako lima"]
+        assert sentences(requirement="translation") == sentences()
+        assert sentences(requirement="audio") == []
+        # A phrase has no complete-word group, so its sentences keep source order.
+        assert sentences(q="a ako") == ["malima ako", "lima ako"]
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0", "-1"])

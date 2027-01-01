@@ -5,7 +5,8 @@ import pytest
 
 from publisher import PUBLIC_DOWNLOAD_PATHS
 from publisher.assemble_site import assemble
-from publisher.build import BuildError, build_release
+from publisher.build import build_release
+from publisher.documents import BuildError
 
 
 def test_assemble_site_copies_only_small_metadata(public_repo: Path, tmp_path: Path) -> None:

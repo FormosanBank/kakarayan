@@ -90,7 +90,7 @@ export function Explore({data}: {data: AppData}) {
                 </p>
                 <p>
                   {language.dialects.length
-                    ? language.dialects.slice(0, 4).map(dialectName).join(" · ")
+                    ? language.dialects.map(dialectName).join(" · ")
                     : tx("No dialect label supplied", "未提供方言標籤")}
                 </p>
                 <div className="capabilities">

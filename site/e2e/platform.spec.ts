@@ -666,6 +666,8 @@ test("source audio playback stays inside the XML alignment", async ({page}, test
 
   await player.evaluate(async (audio) => {
     const element = audio as HTMLAudioElement;
+    // Without sound output, such as on a locked computer, only muted audio plays at full speed.
+    element.muted = true;
     element.currentTime = 3.55;
     await element.play();
   });
@@ -804,12 +806,12 @@ test("summary scopes survive reload, history, and builder edits", async ({page})
 test("dataset previews isolate and retry one XML-level failure", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   const requests = {sentence: 0, word: 0, morpheme: 0};
-  let failWordOnce = true;
+  // Adding a level restarts the previews, so every request fails until the retry.
+  let failWord = true;
   await page.route(/\/datasets\/preview\?/u, async (route) => {
     const level = new URL(route.request().url()).searchParams.get("record_level") as keyof typeof requests;
     requests[level] += 1;
-    if (level === "word" && failWordOnce) {
-      failWordOnce = false;
+    if (level === "word" && failWord) {
       await route.fulfill({
         status: 504,
         contentType: "application/json",
@@ -836,6 +838,7 @@ test("dataset previews isolate and retry one XML-level failure", async ({page}) 
   await expect(page.getByRole("button", {name: "Download dataset"})).toBeDisabled();
 
   const beforeRetry = {...requests};
+  failWord = false;
   await previewTabs.getByRole("tab", {name: /Word/iu}).click();
   await page.getByRole("button", {name: "Retry W preview"}).click();
   await expect(page.locator(".builder__preview").getByRole("table")).toBeVisible();
@@ -926,7 +929,8 @@ test("tool layouts reflow in both locales and respect reduced motion", async ({p
       await page.setViewportSize({width, height: 900});
       for (const route of [
         "", "lookup", "lookup?type=dictionary&q=lima&language=lang_amis", "learn", "research?language=lang_amis",
-        "developers", "downloads", "about", "docs", "explore", "models",
+        "research?view=summaries&language=lang_amis", "developers", "downloads", "about", "docs", "explore",
+        "models", "languages/lang_amis", "corpora/corpus_testcorpus",
       ]) {
         await page.goto(route);
         await page.evaluate(() => { document.documentElement.style.scrollbarGutter = "stable"; });
@@ -935,6 +939,17 @@ test("tool layouts reflow in both locales and respect reduced motion", async ({p
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${locale} ${width} ${route}`).toBe(true);
         // Late content must not push a visible footer down, and small buttons must stay tappable.
         expect((await page.locator(".footer").boundingBox())?.y, `${width} ${route} footer`).toBeGreaterThanOrEqual(900);
+        // A button with the browser's own border has no style, and neighbors must not touch.
+        expect(await page.evaluate(() => {
+          const shown = [...document.querySelectorAll<HTMLElement>("button, a.button")].filter((item) => item.offsetParent);
+          return shown.filter((item) => {
+            const next = item.nextElementSibling;
+            const touches = item.classList.contains("button") && next?.classList.contains("button")
+              && next.getBoundingClientRect().left - item.getBoundingClientRect().right < 4
+              && next.getBoundingClientRect().top - item.getBoundingClientRect().bottom < 4;
+            return getComputedStyle(item).borderStyle === "outset" || touches;
+          }).map((item) => item.textContent);
+        }), `${width} ${route} buttons`).toEqual([]);
         for (const button of await page.locator(".text-button:visible").all()) {
           expect((await button.boundingBox())?.height, `${width} ${route} button`).toBeGreaterThanOrEqual(24);
         }

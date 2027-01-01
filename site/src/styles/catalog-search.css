@@ -110,7 +110,7 @@
 .detail-metadata {
   display: grid;
   gap: 0;
-  margin: 20px 0 0;
+  margin: 20px 0;
 }
 
 .mini-stats div,
@@ -156,7 +156,13 @@
 }
 
 .corpus-actions,
-.detail-actions,
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .detail-actions {
   margin: -20px 0 48px;
 }

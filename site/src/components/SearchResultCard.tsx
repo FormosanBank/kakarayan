@@ -6,7 +6,7 @@ import {singleLine} from "../exportText";
 import {useI18n} from "../i18n";
 import {Link} from "../routing";
 import {queryMatchesText} from "../queryMatching";
-import {translationLanguageName} from "../translationLanguages";
+import {preferredTranslations, translationLanguageName} from "../translationLanguages";
 import type {
   AppData,
   MatchMode,
@@ -186,8 +186,7 @@ function SearchResultDetail({
         </dl>
       )}
       <div className="translations">
-        {record.translations
-          .filter((translation) => !targetLanguage || translation.xml_lang === targetLanguage)
+        {preferredTranslations(record.translations, targetLanguage)
           .map((translation, index) => {
             const isMatch = direction === "translation" &&
               queryMatchesText(translation.text, query, mode);
@@ -382,9 +381,7 @@ export function SearchResultCard({
   }
   const language = data.languages.find((item) => item.id === summary.language_id);
   const corpus = data.corpora.find((item) => item.id === summary.corpus_id);
-  const visibleTranslations = summary.translations
-    .filter((item) => !targetLanguage || item.xml_lang === targetLanguage)
-    .slice(0, 3);
+  const visibleTranslations = preferredTranslations(summary.translations, targetLanguage).slice(0, 3);
   const visibleMatch = direction === "formosan"
     ? queryMatchesText(summary.standard || summary.original, query, mode)
     : visibleTranslations.some((item) => queryMatchesText(item.text, query, mode));

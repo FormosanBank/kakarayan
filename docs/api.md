@@ -81,6 +81,9 @@ Optional filters are `corpus_id`, `dialect`, `translation_language`, and repeate
 `requirement` values. Concordance requirements are `translation`, `audio`, `phonology`,
 `interlinear`, or `unclear`.
 
+In a Formosan dictionary lookup, `translation_language` is a preference: an entry without any
+meaning in that language returns its meanings in the others, each with its `xml_lang`.
+
 Example reverse dictionary lookup:
 
 ```http

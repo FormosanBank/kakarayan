@@ -6,7 +6,8 @@ import zipfile
 
 import pytest
 
-from publisher.build import BuildError, build_release
+from publisher.build import build_release
+from publisher.documents import BuildError
 from publisher.extract_metadata import extract_metadata
 
 

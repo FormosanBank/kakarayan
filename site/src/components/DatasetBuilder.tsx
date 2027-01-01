@@ -56,7 +56,12 @@ function startDownload(url: string, filename: string) {
 export function DatasetBuilder({data, active = true}: {data: AppData; active?: boolean}) {
   const {languageName, locale, number, t, tx} = useI18n();
   const [urlParams, setUrlParams] = useSearchParams();
-  const urlScope = useMemo(() => datasetScopeFromUrl(urlParams, data), [urlParams, data]);
+  const urlScope = useMemo(() => {
+    const scope = datasetScopeFromUrl(urlParams, data);
+    // Filling in the default here keeps it from looking like a change that belongs in the address.
+    const available = translationCounts(data, scope.languageId, scope.corpusId);
+    return {...scope, translationLanguage: availableTranslation(available, scope.translationLanguage, locale)};
+  }, [urlParams, data, locale]);
   const acceptedScope = useRef(datasetScopeToUrl(urlScope).toString());
   const currentParams = useRef(urlParams);
   const [languageId, setLanguageId] = useState(urlScope.languageId);

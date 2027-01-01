@@ -153,7 +153,7 @@ cannot remove static catalogues, prepared downloads, documentation, or local stu
 | Query store | `api/store.py`, `api/lookup.py`, `api/dictionary.py` |
 | Read-model layout | `api/layout.py`, `publisher/read_model.py` |
 | Release activation | `api/prepare_release.py` |
-| Publication | `publisher/cli.py`, `publisher/build.py` |
+| Publication | `publisher/cli.py`, `publisher/build.py`, `publisher/documents.py`, `publisher/manifest.py` |
 | Fixture publication | `publisher/fixture_cli.py` |
 | Release verification | `publisher/verify_release.py` |
 | Static metadata extraction | `publisher/extract_metadata.py` |

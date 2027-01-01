@@ -25,12 +25,13 @@ from api.dictionary import DictionaryReader
 from api.errors import ApiError
 from api.lookup import (
     Match,
+    Position,
     ScopeCatalog,
     SearchDirection,
     SearchScope,
     TierRequirement,
+    ranked_sentence_matches,
     sentence_filters,
-    sentence_matches,
     sentence_summaries,
 )
 from api.pool import ConnectionPool, QueryBudget, QuerySlots, active_query_budget
@@ -82,9 +83,13 @@ def _cursor_position(
     return position
 
 
-def _key_after(cursor: str | None, fingerprint: str) -> int:
-    position = _cursor_position(cursor, fingerprint, [int])
-    return int(position[0]) if position else 0
+def _ranked_after(cursor: str | None, fingerprint: str) -> Position:
+    position = _cursor_position(cursor, fingerprint, [int, int])
+    if position is None:
+        return 0, 0
+    if position[0] not in (0, 1):
+        raise ApiError(400, "invalid_cursor", "The cursor is invalid for this query")
+    return int(position[0]), int(position[1])
 
 
 class CorpusStore:
@@ -221,10 +226,7 @@ class CorpusStore:
                 match,
             ]
         )
-        position = _cursor_position(cursor, fingerprint, [int, int])
-        after = (int(position[0]), int(position[1])) if position else (0, 0)
-        if after[0] not in (0, 1):
-            raise ApiError(400, "invalid_cursor", "The cursor is invalid for this query")
+        after = _ranked_after(cursor, fingerprint)
         selection = self._catalog.select(language_id, corpus_id, dialect)
         with self.connect() as connection:
             reader = DictionaryReader(
@@ -269,28 +271,35 @@ class CorpusStore:
                 sorted(requirements),
             ]
         )
-        after = _key_after(cursor, fingerprint)
+        after = _ranked_after(cursor, fingerprint)
         selection = self._catalog.select(language_id, corpus_id, dialect)
-        found, parameters = sentence_matches(wanted, selection, self._catalog, after=after)
         filters = sentence_filters(selection, requirements)
-        if filters:
-            found = (
-                f"SELECT c.key AS key FROM ({found}) c CROSS JOIN sentence_data s ON s.key = c.key "
-                f"WHERE {' AND '.join(filters)}"
-            )
+        rows: list[Position] = []
         with self.connect() as connection:
-            keys = [
-                row["key"]
-                for row in connection.execute(
-                    f"{found} ORDER BY key LIMIT ?", (*parameters, limit + 1)
-                )
-            ]
-            items = sentence_summaries(connection, keys[:limit], wanted.query, wanted)
+            for group, found, parameters in ranked_sentence_matches(
+                wanted, selection, self._catalog, after=after
+            ):
+                if filters:
+                    found = (
+                        f"SELECT c.key AS key FROM ({found}) c "
+                        "CROSS JOIN sentence_data s ON s.key = c.key "
+                        f"WHERE {' AND '.join(filters)}"
+                    )
+                rows += [
+                    (group, row["key"])
+                    for row in connection.execute(
+                        f"{found} ORDER BY key LIMIT ?", (*parameters, limit + 1 - len(rows))
+                    )
+                ]
+                if len(rows) > limit:
+                    break
+            keys = [key for _, key in rows[:limit]]
+            items = sentence_summaries(connection, keys, wanted.query, wanted)
         return {
             "release_id": self.release_id,
             "items": items,
-            "next_cursor": encode_cursor([keys[limit - 1]], fingerprint)
-            if len(keys) > limit
+            "next_cursor": encode_cursor([*rows[limit - 1]], fingerprint)
+            if len(rows) > limit
             else None,
         }
 

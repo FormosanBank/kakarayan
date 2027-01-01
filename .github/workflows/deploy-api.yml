@@ -13,6 +13,9 @@ on:
         required: true
         type: string
 
+# Each job asks for what it needs.
+permissions: {}
+
 concurrency:
   group: query-api-production
   cancel-in-progress: false

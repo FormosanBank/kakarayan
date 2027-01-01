@@ -131,7 +131,7 @@ export function Summaries({data, active = true}: {data: AppData; active?: boolea
           <Tabs items={TABLE_KINDS.map((value) => [value, tableLabel(value)])} value={kind}
             onChange={(table) => select({table})} prefix="summary" panelId="summary-panel" className="summary-tabs"
             label={tx("Summary table", "摘要表格")} />
-          <div className="summary-export"><button onClick={() => download(currentRows, kind)}>CSV</button></div>
+          <div className="summary-export"><button className="button button--quiet" onClick={() => download(currentRows, kind)}>{tx("Download CSV", "下載 CSV")}</button></div>
           <div className="table-scroll" tabIndex={0} role="tabpanel" id="summary-panel" aria-labelledby={`summary-tab-${kind}`}>
             <table className="summary-table" id="summary-table">
               <colgroup><col /><col className="summary-table__count" /></colgroup>

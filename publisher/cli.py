@@ -6,7 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
-from publisher.build import BuildError, build_release
+from publisher.build import build_release
+from publisher.documents import BuildError
 from publisher.model_catalog import CatalogueFetchError, build_model_catalog
 from publisher.profiling import StageProfile
 

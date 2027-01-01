@@ -283,15 +283,22 @@
   border-top: 1px solid var(--line);
 }
 
-.queue-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  margin: 24px 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--line);
+.queue-summary,
+.queue-summary div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.queue-summary div {
+  gap: 6px;
+}
+
+.deck-files {
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
 }
 
 .manual-card {
@@ -331,19 +338,15 @@
   justify-self: start;
 }
 
-.queue-summary div {
-  padding: 16px;
-  background: white;
-}
-
 .queue-summary dt {
   color: var(--muted);
   font-size: 12px;
 }
 
 .queue-summary dd {
-  margin: 5px 0 0;
-  font: 500 20px/1.2 var(--font-mono);
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .file-button {
@@ -373,6 +376,10 @@
   display: block;
   color: var(--muted);
   font-size: 12px;
+}
+
+.review-card > small {
+  margin-top: 20px;
 }
 
 .review-card h2 {

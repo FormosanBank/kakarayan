@@ -9,7 +9,7 @@ from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
 
-from publisher.build import validate_document
+from publisher.documents import validate_document
 from publisher.verify_release import VerificationError
 
 

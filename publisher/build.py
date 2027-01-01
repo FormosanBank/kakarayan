@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -19,16 +19,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from backports import zstd
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
-from api.contracts import READ_MODEL_VERSION
 from api.layout import TABLE_COLUMNS
-from publisher import API_VERSION, APPLICATION_VERSION, PUBLIC_DOWNLOAD_PATHS, SCHEMA_VERSION
 from publisher.archive import directory_entries, write_zip
 from publisher.audio_sources import load_audio_sources
+from publisher.documents import BuildError, ReleaseIdentity, Source, write_json
 from publisher.ingest import ingest
 from publisher.languages import language_rows
+from publisher.manifest import write_manifest
 from publisher.model_catalog import configured_model_catalog
 from publisher.orthography import build_orthography_catalog
 from publisher.prepared import build_prepared_formats
@@ -39,19 +37,7 @@ from publisher.summaries import add_summary_cache, corpus_licenses, scope_counts
 from publisher.xml_records import discover_xml
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-_API_BASE = "https://formosanbank.github.io/kakarayan/api/v1"
-_APPLICATION_REPOSITORY = "FormosanBank/kakarayan"
-
-
-class BuildError(RuntimeError):
-    """Raised when a publication invariant fails."""
-
-
-@dataclass(frozen=True)
-class Source:
-    repository: str
-    commit: str
-    committed_at: str
+_METADATA_FILES = ("catalog", "models", "orthography", "rights")
 
 
 @dataclass(frozen=True)
@@ -115,34 +101,6 @@ def inspect_application_commit(expected_commit: str | None = None) -> str:
     return commit
 
 
-def _api_envelope(
-    endpoint: str,
-    data: object,
-    *,
-    release_id: str,
-    generated_at: str,
-    source: Source,
-    application_commit: str,
-) -> dict[str, object]:
-    path = f"{endpoint}.json"
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "api_version": API_VERSION,
-        "read_model_version": READ_MODEL_VERSION,
-        "endpoint": endpoint,
-        "generated_at": generated_at,
-        "kakarayan": {
-            "repository": _APPLICATION_REPOSITORY,
-            "version": APPLICATION_VERSION,
-            "commit": application_commit,
-        },
-        "source": {"repository": source.repository, "commit": source.commit},
-        "release_id": release_id,
-        "canonical_url": f"{_API_BASE}/{path}",
-        "data": data,
-    }
-
-
 def _timestamp(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return parsed.astimezone(UTC)
@@ -151,17 +109,6 @@ def _timestamp(value: str) -> datetime:
 def _release_id(source: Source, application_commit: str) -> str:
     date = _timestamp(source.committed_at).strftime("%Y%m%d")
     return f"fb-{date}-{source.commit[:6]}{application_commit[:6]}"
-
-
-def _json_bytes(value: object) -> bytes:
-    return (
-        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
-    ).encode("utf-8")
-
-
-def _write_json(path: Path, value: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_json_bytes(value))
 
 
 def _prepare_output(output: Path) -> None:
@@ -178,11 +125,8 @@ def _validate_sqlite(connection: sqlite3.Connection) -> None:
 
 def _build_catalog(
     connection: sqlite3.Connection,
+    release: ReleaseIdentity,
     *,
-    source: Source,
-    release_id: str,
-    generated_at: str,
-    application_commit: str,
     rights: dict[str, object],
     language_catalog: list[dict[str, object]],
 ) -> dict[str, object]:
@@ -260,127 +204,10 @@ def _build_catalog(
         if language_counts.get("audio", 0):
             cast(list[str], language["capabilities"]).append("audio")
     return {
-        "schema_version": SCHEMA_VERSION,
-        "release_id": release_id,
-        "generated_at": generated_at,
-        "kakarayan": {
-            "repository": _APPLICATION_REPOSITORY,
-            "version": APPLICATION_VERSION,
-            "commit": application_commit,
-        },
-        "source": {"repository": source.repository, "commit": source.commit},
+        **release.header(),
         "languages": languages,
         "corpora": corpora,
         "counts": {table: total().get(table, 0) for table in TABLE_COLUMNS},
-    }
-
-
-def _artifact(
-    path: Path,
-    root: Path,
-    *,
-    scope: str,
-    rights_ids: list[str],
-    rights_entries: Mapping[str, Mapping[str, object]],
-    content: Mapping[str, object] | None = None,
-) -> dict[str, object]:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    blocked_reasons = []
-    for rights_id in rights_ids:
-        entry = rights_entries[rights_id]
-        if entry["review_status"] != "reviewed":
-            blocked_reasons.append(f"{rights_id}: rights review required")
-        elif entry["redistribution"] != "allowed":
-            blocked_reasons.append(f"{rights_id}: redistribution is {entry['redistribution']}")
-    artifact = {
-        "path": path.relative_to(root).as_posix(),
-        "media_type": {
-            ".json": "application/json",
-            ".jsonl": "application/x-ndjson",
-            ".csv": "text/csv",
-            ".sqlite": "application/vnd.sqlite3",
-            ".parquet": "application/vnd.apache.parquet",
-            ".zip": "application/zip",
-            ".txt": "text/plain",
-            ".sql": "application/sql",
-            ".zst": "application/zstd",
-        }.get(path.suffix, "application/octet-stream"),
-        "bytes": path.stat().st_size,
-        "sha256": digest.hexdigest(),
-        "scope": scope,
-        "rights_ids": rights_ids,
-        "publishable": not blocked_reasons,
-        "blocked_reasons": blocked_reasons,
-    }
-    if content:
-        artifact.update(content)
-    return artifact
-
-
-def _artifact_facets(
-    relative: str,
-    rights_ids: list[str],
-    catalog: Mapping[str, object],
-) -> dict[str, object]:
-    corpus_rows = [
-        cast(dict[str, object], corpus) for corpus in cast(list[object], catalog["corpora"])
-    ]
-    corpora = [corpus for corpus in corpus_rows if corpus["rights_id"] in rights_ids]
-    corpus_ids = sorted(str(corpus["id"]) for corpus in corpora)
-    language_ids = sorted(
-        {
-            str(language_id)
-            for corpus in corpora
-            for language_id in cast(list[object], corpus["languages"])
-        }
-    )
-    name = Path(relative).name
-    if relative == "formosanbank.sqlite.zst":
-        export_format = "sqlite"
-    elif "/canonical/" in relative:
-        export_format = "xml"
-    elif "cldf" in name:
-        export_format = "cldf"
-    elif "time-aligned" in name:
-        export_format = "aligned"
-    elif "parquet" in name:
-        export_format = "parquet"
-    elif "csv" in name:
-        export_format = "csv"
-    elif "jsonl" in name or "/jsonl/" in relative:
-        export_format = "jsonl"
-    elif "text" in name:
-        export_format = "text"
-    else:
-        export_format = "metadata"
-    if export_format in {"sqlite", "xml", "csv", "jsonl", "parquet"}:
-        tiers = [
-            "text",
-            "sentence",
-            "word",
-            "morpheme",
-            "form",
-            "phonology",
-            "translation",
-            "audio",
-            "token",
-        ]
-    elif export_format == "cldf":
-        tiers = ["language", "sentence", "form", "translation"]
-    elif export_format == "aligned":
-        tiers = ["sentence", "form", "translation", "audio"]
-    elif export_format == "text":
-        tiers = ["sentence", "form", "translation", "token"]
-    else:
-        tiers = ["metadata", "audio"]
-    return {
-        "format": export_format,
-        "language_ids": language_ids,
-        "corpus_ids": corpus_ids,
-        "tiers": tiers,
     }
 
 
@@ -412,17 +239,71 @@ def package_database(path: Path) -> dict[str, object]:
     }
 
 
-def validate_document(document: dict[str, object], schema_path: Path) -> None:
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    registry = Registry()
-    for candidate in schema_path.parent.glob("*.schema.json"):
-        candidate_schema = json.loads(candidate.read_text(encoding="utf-8"))
-        registry = registry.with_resource(
-            candidate_schema["$id"], Resource.from_contents(candidate_schema)
-        )
-    Draft202012Validator(schema, registry=registry, format_checker=FormatChecker()).validate(
-        document
+def _build_database(
+    connection: sqlite3.Connection,
+    release: ReleaseIdentity,
+    *,
+    corpora: list[str],
+    languages: list[dict[str, object]],
+    rights_overrides: Path | None,
+    documents: dict[str, dict[str, object]],
+    profile: StageProfile,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Add summaries and metadata to the ingested database. Return its catalog and rights."""
+    add_summary_cache(connection)
+    connection.commit()
+    profile.mark("summary_materialization")
+    rights = build_rights_catalog(
+        corpora, licenses=corpus_licenses(connection), overrides_path=rights_overrides
     )
+    catalog = _build_catalog(connection, release, rights=rights, language_catalog=languages)
+    add_publication_metadata(
+        connection,
+        {
+            "meta": release.envelope("meta", {"current_release": release.release_id}),
+            "languages": catalog["languages"],
+            "corpora": catalog["corpora"],
+            "rights": rights,
+            **documents,
+        },
+    )
+    connection.commit()
+    profile.mark("catalogues")
+    _validate_sqlite(connection)
+    return catalog, rights
+
+
+def _write_metadata(
+    release: ReleaseIdentity,
+    output: Path,
+    catalog: dict[str, object],
+    rights: dict[str, object],
+    documents: dict[str, dict[str, object]],
+) -> None:
+    """Write the static API and the metadata files next to the database."""
+    endpoints = {
+        "meta": {"current_release": release.release_id},
+        "languages": catalog["languages"],
+        "corpora": catalog["corpora"],
+        "rights": rights,
+        **documents,
+    }
+    for endpoint, data in endpoints.items():
+        release.write_endpoint(output, endpoint, data)
+    release.validate(catalog, "catalog")
+    release.validate(rights, "rights")
+    files = {"catalog": catalog, "rights": rights, **documents}
+    for name in _METADATA_FILES:
+        write_json(output / f"{name}.json", files[name])
+
+
+def _keep_release_files(output: Path, tables: Path) -> None:
+    """Pack the site metadata and remove what the prepared downloads already contain."""
+    write_zip(output / "site-metadata.zip", directory_entries(output / "api"))
+    shutil.rmtree(tables, ignore_errors=True)
+    shutil.rmtree(output / "api")
+    for name in _METADATA_FILES:
+        (output / f"{name}.json").unlink()
 
 
 def build_release(
@@ -448,34 +329,40 @@ def build_release(
     kakarayan_commit = inspect_application_commit(application_commit)
     output = output.resolve()
     _prepare_output(output)
-    schema_dir = schemas or Path(__file__).resolve().parents[1] / "schemas"
-    release_id = _release_id(source, kakarayan_commit)
-    generated_at = _timestamp(source.committed_at).isoformat().replace("+00:00", "Z")
+    project = Path(__file__).resolve().parents[1]
+    release = ReleaseIdentity(
+        release_id=_release_id(source, kakarayan_commit),
+        generated_at=_timestamp(source.committed_at).isoformat().replace("+00:00", "Z"),
+        source=source,
+        application_commit=kakarayan_commit,
+        schemas=schemas or project / "schemas",
+    )
     xml_paths = list(discover_xml(repo))
     audio_sources = load_audio_sources(repo)
-    corpus_names = sorted({path.relative_to(repo).parts[1] for path in xml_paths})
-    models = model_catalog or configured_model_catalog(generated_at)
-    models = {**models, "generated_at": generated_at}
-    validate_document(models, schema_dir / "model-catalog.schema.json")
-    orthography = build_orthography_catalog(repo, source.commit)
-    content_path = Path(__file__).resolve().parents[1] / "content" / "manifest.json"
-    content = cast(dict[str, object], json.loads(content_path.read_text(encoding="utf-8")))
+    models = model_catalog or configured_model_catalog(release.generated_at)
+    documents: dict[str, dict[str, object]] = {
+        "models": {**models, "generated_at": release.generated_at},
+        "orthography": build_orthography_catalog(repo, source.commit),
+        "content": json.loads((project / "content" / "manifest.json").read_text(encoding="utf-8")),
+    }
+    for name, document in documents.items():
+        release.validate(document, "model-catalog" if name == "models" else name)
     profile.mark(
         "inputs",
         xml_files=len(xml_paths),
         largest_xml_bytes=max((path.stat().st_size for path in xml_paths), default=0),
     )
 
-    tables_dir = output / "tables"
-    tables_dir.mkdir()
-    sqlite_path = output / "formosanbank.sqlite"
+    tables = output / "tables"
+    tables.mkdir()
+    database = output / "formosanbank.sqlite"
     with tempfile.TemporaryDirectory(prefix=".ingest-", dir=output) as workspace:
         connection, warnings = ingest(
             xml_paths,
             repo,
             audio_sources,
-            database=sqlite_path,
-            tables=tables_dir,
+            database=database,
+            tables=tables,
             workspace=Path(workspace),
         )
         try:
@@ -487,92 +374,28 @@ def build_release(
         except BaseException:
             connection.close()
             raise
-    try:
-        add_summary_cache(connection)
-        connection.commit()
-        profile.mark("summary_materialization")
-        rights = build_rights_catalog(
-            corpus_names,
-            licenses=corpus_licenses(connection),
-            overrides_path=rights_overrides,
-        )
-        catalog = _build_catalog(
+    with closing(connection):
+        catalog, rights = _build_database(
             connection,
-            source=source,
-            release_id=release_id,
-            generated_at=generated_at,
-            application_commit=kakarayan_commit,
-            rights=rights,
-            language_catalog=language_rows(repo),
+            release,
+            corpora=sorted({path.relative_to(repo).parts[1] for path in xml_paths}),
+            languages=language_rows(repo),
+            rights_overrides=rights_overrides,
+            documents=documents,
+            profile=profile,
         )
-        meta = _api_envelope(
-            "meta",
-            {"current_release": release_id},
-            release_id=release_id,
-            generated_at=generated_at,
-            source=source,
-            application_commit=kakarayan_commit,
-        )
-        add_publication_metadata(
-            connection,
-            {
-                "meta": meta,
-                "languages": catalog["languages"],
-                "corpora": catalog["corpora"],
-                "rights": rights,
-                "models": models,
-                "orthography": orthography,
-                "content": content,
-            },
-        )
-        connection.commit()
-        profile.mark("catalogues")
-        _validate_sqlite(connection)
-        profile.mark("integrity", database_bytes=sqlite_path.stat().st_size)
-    finally:
-        connection.close()
+    profile.mark("integrity", database_bytes=database.stat().st_size)
+    _write_metadata(release, output, catalog, rights, documents)
 
-    api = output / "api" / "v1"
-    api_payloads: dict[str, object] = {
-        "meta": {"current_release": release_id},
-        "languages": catalog["languages"],
-        "corpora": catalog["corpora"],
-        "rights": rights,
-        "models": models,
-        "orthography": orthography,
-        "content": content,
-    }
-    api_documents = {
-        endpoint: _api_envelope(
-            endpoint,
-            data,
-            release_id=release_id,
-            generated_at=generated_at,
-            source=source,
-            application_commit=kakarayan_commit,
-        )
-        for endpoint, data in api_payloads.items()
-    }
-    for endpoint, document in api_documents.items():
-        _write_json(api / f"{endpoint}.json", document)
-        validate_document(document, schema_dir / "static-api.schema.json")
-    _write_json(output / "catalog.json", catalog)
-    _write_json(output / "rights.json", rights)
-    _write_json(output / "models.json", models)
-    _write_json(output / "orthography.json", orthography)
-
-    validate_document(catalog, schema_dir / "catalog.schema.json")
-    validate_document(rights, schema_dir / "rights.schema.json")
-    validate_document(orthography, schema_dir / "orthography.schema.json")
-    validate_document(content, schema_dir / "content.schema.json")
-
-    package = {"database": partial(package_database, sqlite_path)} if compress_database else {}
+    package = {"database": partial(package_database, database)} if compress_database else {}
+    artifact_rights: dict[str, list[str]] = {}
+    formats: dict[str, object] = {"cldf": {}, "aligned": {}, "canonical_packages": 0}
     if include_prepared:
-        prepared_rights, prepared_summary, packaged = build_prepared_formats(
+        artifact_rights, formats, packaged = build_prepared_formats(
             repo=repo,
             output=output,
-            database=sqlite_path,
-            release_id=release_id,
+            database=database,
+            release_id=release.release_id,
             source_commit=source.commit,
             rights=rights,
             compact_release=release_only,
@@ -580,154 +403,29 @@ def build_release(
             extra_jobs=package,
         )
     else:
-        prepared_rights = {}
-        prepared_summary = {
-            "cldf": {},
-            "aligned": {},
-            "canonical_packages": 0,
-        }
         packaged = profile.run(package, parallel=False)
     artifact_content: dict[str, dict[str, object]] = {}
     if compress_database:
-        artifact_content[f"{sqlite_path.name}.zst"] = packaged["database"]
-        sqlite_path.unlink()
+        artifact_content[f"{database.name}.zst"] = packaged["database"]
+        database.unlink()
     if release_only:
-        write_zip(output / "site-metadata.zip", directory_entries(output / "api"))
-        if tables_dir.exists():
-            shutil.rmtree(tables_dir)
-        shutil.rmtree(output / "api")
-        for duplicate in ("catalog.json", "models.json", "orthography.json", "rights.json"):
-            (output / duplicate).unlink()
-    rights_rows = cast(list[dict[str, object]], rights["entries"])
-    rights_ids = [str(entry["id"]) for entry in rights_rows]
-    rights_by_id: dict[str, Mapping[str, object]] = {
-        str(entry["id"]): entry for entry in rights_rows
-    }
-    artifact_paths = sorted(
-        [
-            path
-            for path in output.rglob("*")
-            if path.is_file() and path.name not in {"release-manifest.json", "SHA256SUMS"}
-        ],
-        key=lambda path: path.relative_to(output).as_posix(),
+        _keep_release_files(output, tables)
+    write_manifest(
+        release,
+        output,
+        catalog=catalog,
+        rights=rights,
+        formats=formats,
+        artifact_rights=artifact_rights,
+        artifact_content=artifact_content,
+        release_only=release_only,
     )
-    artifacts = []
-    for path in artifact_paths:
-        relative = path.relative_to(output).as_posix()
-        artifact_rights = prepared_rights.get(relative, rights_ids)
-        scope = (
-            "prepared-download"
-            if relative.startswith("prepared/")
-            else "site-metadata"
-            if relative.startswith("api/") or relative == "site-metadata.zip"
-            else "release-core"
-        )
-        artifact = _artifact(
-            path,
-            output,
-            scope=scope,
-            rights_ids=artifact_rights,
-            rights_entries=rights_by_id,
-            content=artifact_content.get(relative),
-        )
-        if scope in {"prepared-download", "release-core"}:
-            artifact.update(_artifact_facets(relative, artifact_rights, catalog))
-        artifacts.append(artifact)
-    if release_only:
-        asset_names: set[str] = set()
-        for artifact in artifacts:
-            asset_name = Path(str(artifact["path"])).name
-            if asset_name in asset_names:
-                raise BuildError(f"GitHub Release asset name is not unique: {asset_name}")
-            asset_names.add(asset_name)
-            artifact["asset_name"] = asset_name
-            artifact["download_url"] = (
-                "https://github.com/FormosanBank/kakarayan/releases/download/"
-                f"data-{release_id}/{asset_name}"
-            )
-    prepared_artifacts = [
-        {
-            **{key: value for key, value in artifact.items() if key != "asset_name"},
-            "download_url": (
-                str(artifact["download_url"])
-                if "download_url" in artifact
-                else "https://github.com/FormosanBank/kakarayan/releases/download/"
-                f"data-{release_id}/{Path(str(artifact['path'])).name}"
-            ),
-        }
-        for artifact in artifacts
-        if str(artifact["path"]) in PUBLIC_DOWNLOAD_PATHS
-    ]
-    downloads: dict[str, object] = {
-        "schema_version": SCHEMA_VERSION,
-        "release_id": release_id,
-        "artifacts": prepared_artifacts,
-    }
-    releases = {
-        "schema_version": SCHEMA_VERSION,
-        "current": release_id,
-        "releases": [
-            {
-                "id": release_id,
-                "source_commit": source.commit,
-                "generated_at": generated_at,
-                "manifest": "data/release-manifest.json",
-            }
-        ],
-    }
-    if not release_only:
-        for endpoint, data in (("downloads", downloads), ("releases", releases)):
-            document = _api_envelope(
-                endpoint,
-                data,
-                release_id=release_id,
-                generated_at=generated_at,
-                source=source,
-                application_commit=kakarayan_commit,
-            )
-            _write_json(api / f"{endpoint}.json", document)
-            validate_document(document, schema_dir / "static-api.schema.json")
-        for path in (api / "downloads.json", api / "releases.json"):
-            artifacts.append(
-                _artifact(
-                    path,
-                    output,
-                    scope="site-metadata",
-                    rights_ids=rights_ids,
-                    rights_entries=rights_by_id,
-                )
-            )
-    artifacts.sort(key=lambda artifact: str(artifact["path"]))
-    manifest = {
-        "schema_version": SCHEMA_VERSION,
-        "read_model_version": READ_MODEL_VERSION,
-        "release_id": release_id,
-        "generated_at": generated_at,
-        "kakarayan": {
-            "repository": _APPLICATION_REPOSITORY,
-            "version": APPLICATION_VERSION,
-            "commit": kakarayan_commit,
-        },
-        "source": {"repository": source.repository, "commit": source.commit},
-        "counts": catalog["counts"],
-        "formats": prepared_summary,
-        "artifacts": artifacts,
-    }
-    _write_json(output / "release-manifest.json", manifest)
-    validate_document(downloads, schema_dir / "downloads.schema.json")
-    validate_document(manifest, schema_dir / "release-manifest.schema.json")
-    checksum_lines = [f"{artifact['sha256']}  {artifact['path']}" for artifact in artifacts]
-    checksum_lines.append(
-        f"{hashlib.sha256((output / 'release-manifest.json').read_bytes()).hexdigest()}"
-        "  release-manifest.json"
-    )
-    (output / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
     profile.mark(
         "manifest_and_checksums",
         output_bytes=sum(path.stat().st_size for path in output.rglob("*") if path.is_file()),
     )
     return BuildResult(
-        release_id=release_id,
+        release_id=release.release_id,
         output=output,
         source=source,
         counts={

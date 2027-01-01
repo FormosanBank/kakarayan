@@ -52,9 +52,9 @@ export function CandidateGroups({
         const otherSpellings = entry.variants.filter(
           (spelling) => spelling.toLocaleLowerCase() !== entry.display_form.toLocaleLowerCase(),
         );
-        const showMeaningLanguages = !targetLanguage || new Set(
-          meanings.map((meaning) => meaning.xml_lang),
-        ).size > 1;
+        // An entry without the chosen language shows its other meanings, named by their language.
+        const meaningLanguages = new Set(meanings.map((meaning) => meaning.xml_lang));
+        const [onlyLanguage] = meaningLanguages.size === 1 ? meaningLanguages : [];
         return (
           <article key={entry.id} className="dictionary-entry">
             <header>
@@ -75,15 +75,13 @@ export function CandidateGroups({
             </header>
             <div className="dictionary-entry__meaning">
               <span>
-                {targetLanguage
-                  ? translationLanguageName(targetLanguage, locale)
-                  : tx("Meanings", "釋義")}
+                {onlyLanguage ? translationLanguageName(onlyLanguage, locale) : tx("Meanings", "釋義")}
               </span>
               {meanings.length ? (
                 <ol>
                   {meanings.map((meaning) => (
                     <li key={`${meaning.xml_lang}:${meaning.text}`}>
-                      {showMeaningLanguages && (
+                      {!onlyLanguage && (
                         <small>{translationLanguageName(meaning.xml_lang, locale)}</small>
                       )}
                       <QueryHighlight
