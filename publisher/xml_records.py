@@ -17,7 +17,6 @@ from publisher.identifiers import dimension_id, record_id
 from publisher.languages import resolve_language
 
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
-OWNER_TAGS = {"S": "sentence", "W": "word", "M": "morpheme"}
 TIER_TAGS = {"FORM", "PHON", "TRANSL", "AUDIO"}
 TABLES = (
     "texts",

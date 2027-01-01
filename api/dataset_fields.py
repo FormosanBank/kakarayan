@@ -34,7 +34,6 @@ from api.lookup import (
 )
 
 RecordLevel = Literal["sentence", "word", "morpheme"]
-RECORD_LEVELS: tuple[RecordLevel, ...] = ("sentence", "word", "morpheme")
 DATASET_TRANSLATION_COLUMN_LIMIT = 256
 
 

@@ -83,17 +83,3 @@ def tokenize(value: str | None) -> list[str]:
     if not value:
         return []
     return [chunk for chunk in value.split() if any(character.isalnum() for character in chunk)]
-
-
-def matches(value: str, query: str, mode: MatchMode, *, surface: bool = False) -> bool:
-    """Apply the public exact, prefix, or contains contract to one value."""
-    normalize = normalize_surface if surface else normalize_text
-    candidate = normalize(value)
-    needle = normalize(query)
-    if not needle:
-        return False
-    if mode == "exact":
-        return candidate == needle
-    if mode == "prefix":
-        return candidate.startswith(needle)
-    return needle in candidate

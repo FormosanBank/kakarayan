@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 
 from fastapi.testclient import TestClient
 
-from api.search import match_snippet, matches, normalize_surface, normalize_text
+from api.layout import bounded_values
+from api.lookup import Match
+from api.search import MatchMode, match_snippet, normalize_surface, normalize_text
 
 
 def _fixture() -> dict:
@@ -16,6 +19,13 @@ def _fixture() -> dict:
     )
 
 
+def _finds(value: str, query: str, mode: MatchMode, *, surface: bool = False) -> bool:
+    """Match one value the way the substring index does."""
+    normalize = normalize_surface if surface else normalize_text
+    match = Match.parse(query, mode, "formosan" if surface else "translation", None)
+    return match.needle in bounded_values([normalize(value)])
+
+
 def test_search_semantics_fixture() -> None:
     fixture = _fixture()
     for case in fixture["surface"]:
@@ -23,19 +33,24 @@ def test_search_semantics_fixture() -> None:
     for case in fixture["text"]:
         assert normalize_text(case["input"]) == case["normalized"]
     for case in fixture["highlights"]:
-        assert matches(case["value"], case["query"], "contains", surface=False) == bool(
-            case["selected"]
-        )
+        assert _finds(case["value"], case["query"], "contains") == bool(case["selected"])
     for case in fixture["matches"]:
-        assert (
-            matches(
-                case["value"],
-                case["query"],
-                case["mode"],
-                surface=case["surface"],
-            )
-            is case["matches"]
-        )
+        found = _finds(case["value"], case["query"], case["mode"], surface=case["surface"])
+        assert found is case["matches"]
+
+
+def test_matches_never_cross_from_one_value_into_the_next() -> None:
+    values = bounded_values(["lima", "waco"])
+    for query, mode, found in (
+        ("lima", "exact", True),
+        ("lim", "exact", False),
+        ("wa", "prefix", True),
+        ("aco", "prefix", False),
+        ("aw", "contains", False),
+        ("lima waco", "contains", False),
+    ):
+        match = Match.parse(query, cast(MatchMode, mode), "formosan", None)
+        assert (match.needle in values) is found
 
 
 def test_snippets_keep_late_matches_and_original_spelling() -> None:
