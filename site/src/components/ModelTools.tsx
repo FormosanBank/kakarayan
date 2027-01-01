@@ -201,7 +201,7 @@ export function TranslationTool({
         )}
       />
       <div className="tool-heading">
-        <h3 id="translation-heading">{tx("Machine translation", "機器翻譯")}</h3>
+        <h2 id="translation-heading">{tx("Machine translation", "機器翻譯")}</h2>
         <StatusBadge value={service?.status ?? "unavailable"} />
       </div>
       <form onSubmit={submit}>

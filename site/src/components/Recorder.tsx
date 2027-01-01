@@ -339,7 +339,7 @@ export function Recorder({
       <NavigationBlocker active={starting || recording || audio !== null || running}
         message={tx("Leave and discard this local recording?", "要離開並捨棄此本機錄音嗎？")} />
       <div className="tool-heading">
-        <h3 id="recording-heading">{tx("Pronunciation recorder", "發音錄音工具")}</h3>
+        <h2 id="recording-heading">{tx("Pronunciation recorder", "發音錄音工具")}</h2>
       </div>
       {reference && (
         <div className="practice-reference">
@@ -394,7 +394,7 @@ export function Recorder({
         <div className="asr-panel">
           {modelResource && <ResourceGate resource="models" state={modelResource} />}
           <div className="tool-heading">
-            <h4>{tx("Automatic transcript", "自動轉錄")}</h4>
+            <h3>{tx("Automatic transcript", "自動轉錄")}</h3>
             <StatusBadge value={service?.status ?? "unavailable"} />
           </div>
           <label className="field">

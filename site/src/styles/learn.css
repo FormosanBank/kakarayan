@@ -71,13 +71,13 @@
   justify-content: space-between;
 }
 
-.tool-heading h3,
-.tool-heading h4 {
+.tool-heading h2,
+.tool-heading h3 {
   margin-bottom: 6px;
   font-size: 20px;
 }
 
-.tool-heading h4 {
+.tool-heading h3 {
   font-size: 18px;
 }
 
@@ -375,7 +375,7 @@
   font-size: 12px;
 }
 
-.review-card h3 {
+.review-card h2 {
   margin: 36px 0;
   font-size: 24px;
 }
