@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import shutil
 import sqlite3
 import sys
 import tempfile
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from pycldf import Generic
@@ -15,6 +18,10 @@ from pycldf import Generic
 from api.layout import child_range
 from api.release import open_release
 from publisher.archive import directory_entries, write_zip
+
+_METADATA = "Generic-metadata.json"
+_LANGUAGES = "languages.csv"
+_EXAMPLES = "examples.csv"
 
 
 def _language_rows(connection: sqlite3.Connection) -> list[dict[str, object]]:
@@ -81,14 +88,55 @@ def _examples(
         }
 
 
-def _validate(dataset: Generic, metadata_path: Path) -> None:
+def _validate_part(directory: Path) -> None:
     """Validate source fields larger than Python's conservative CSV default."""
-    previous_limit = csv.field_size_limit()
+    previous_limit = csv.field_size_limit(sys.maxsize)
     try:
-        csv.field_size_limit(sys.maxsize)
-        loaded = Generic.from_metadata(metadata_path)
-        if not loaded.validate():
+        if not Generic.from_metadata(directory / _METADATA).validate():
             raise ValueError("Generated CLDF package did not validate")
+    finally:
+        csv.field_size_limit(previous_limit)
+
+
+def validate_cldf(directory: Path, *, part_bytes: int = 32 * 1024 * 1024) -> None:
+    """Validate a package, in parts when one core would hold up the rest of the release.
+
+    Every rule concerns one example and the small language table, except that example IDs are
+    unique. That one is checked here, while the examples are divided.
+    """
+    examples = directory / _EXAMPLES
+    if examples.stat().st_size <= part_bytes:
+        _validate_part(directory)
+        return
+    previous_limit = csv.field_size_limit(sys.maxsize)
+    try:
+        with (
+            tempfile.TemporaryDirectory(prefix="kakarayan-cldf-parts-") as temporary_name,
+            examples.open(encoding="utf-8", newline="") as source,
+        ):
+            rows = csv.reader(source)
+            header = next(rows)
+            identifier = header.index("ID")
+            seen: set[str] = set()
+            parts: list[Path] = []
+            row = next(rows, None)
+            while row is not None:
+                part = Path(temporary_name) / str(len(parts))
+                part.mkdir()
+                parts.append(part)
+                for name in (_METADATA, _LANGUAGES):
+                    shutil.copyfile(directory / name, part / name)
+                with (part / _EXAMPLES).open("w", encoding="utf-8", newline="") as output:
+                    writer = csv.writer(output)
+                    writer.writerow(header)
+                    while row is not None and output.tell() < part_bytes:
+                        if row[identifier] in seen:
+                            raise ValueError(f"Duplicate CLDF example ID {row[identifier]}")
+                        seen.add(row[identifier])
+                        writer.writerow(row)
+                        row = next(rows, None)
+            with ProcessPoolExecutor(os.cpu_count()) as pool:
+                list(pool.map(_validate_part, parts))
     finally:
         csv.field_size_limit(previous_limit)
 
@@ -122,11 +170,11 @@ def write_cldf_package(
         with open_release(database) as connection:
             languages = _language_rows(connection)
             stats = {"examples": 0, "excluded": 0}
-            metadata_path = dataset.write(
+            dataset.write(
                 LanguageTable=languages,
                 ExampleTable=_examples(connection, stats),
             )
-        _validate(dataset, metadata_path)
+        validate_cldf(directory)
         (directory / "README.txt").write_text(
             "Kakarayan CLDF Generic projection\n\n"
             f"Release: {release_id}\n"
