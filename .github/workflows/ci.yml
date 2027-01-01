@@ -88,18 +88,25 @@ jobs:
           KAKARAYAN_HOSTNAME: http://localhost
           KAKARAYAN_CORS_ORIGINS: https://formosanbank.github.io
           KAKARAYAN_API_IMAGE: kakarayan-api:${{ github.sha }}
-          COMPOSE_FILE: compose.yaml:unlimited.yaml
+          COMPOSE_FILE: compose.yaml:test.yaml
         run: |
           uv run python -m api.prepare_release \
             --manifest build/container-fixture/release-manifest.json \
             --data-root deploy/lightsail/data
           cd deploy/lightsail
-          printf 'services: {api: {environment: {KAKARAYAN_REQUESTS_PER_MINUTE: 60000, KAKARAYAN_REQUEST_BURST: 60000}}}\n' > unlimited.yaml
+          # No rate limit, and one private port because a runner may already use 80 or 443.
+          cat > test.yaml <<'YAML'
+          services:
+            api:
+              environment: {KAKARAYAN_REQUESTS_PER_MINUTE: 60000, KAKARAYAN_REQUEST_BURST: 60000}
+            caddy:
+              ports: !override ["127.0.0.1:18080:80"]
+          YAML
           sudo chown -R 10001:10001 data
           trap 'docker compose logs api caddy | tail -40; docker compose down; sudo rm -r data' EXIT
           docker compose up -d --wait api caddy
-          release="$(curl --fail --silent http://localhost/readyz | jq -er .release_id)"
-          query="http://localhost/v1/releases/$release/dictionary?q=lima&language_id=lang_amis"
+          release="$(curl --fail --silent http://localhost:18080/readyz | jq -er .release_id)"
+          query="http://localhost:18080/v1/releases/$release/dictionary?q=lima&language_id=lang_amis"
           touch probing
           (
             count=0

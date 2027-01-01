@@ -39,7 +39,7 @@ Configured once by an administrator:
 - an API image build, and a restart of the host's own service definition under constant
   requests, none of which may fail;
 - frontend audit, lint, typing, unit tests, production build, and site verification;
-- one Chromium contract and accessibility journey;
+- the contract and accessibility journey in Chromium, mobile Chromium, Firefox, and WebKit;
 - dependency review.
 
 On `main` it keeps the tested API image as an artifact for 90 days. Every run covers
