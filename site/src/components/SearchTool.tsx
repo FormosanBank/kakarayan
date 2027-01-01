@@ -7,6 +7,7 @@ import {rememberLanguage, startingLanguage} from "../preferredLanguage";
 import {useSearchParams} from "../routing";
 import {cardFromDictionaryEntry, cardFromRecord, deckErrorMessage, saveCard} from "../study";
 import {availableTranslation, translationCounts, translationLanguageName} from "../translationLanguages";
+import {MATCH_MODES} from "../types";
 import type {
   AppData,
   DictionaryEntry,
@@ -18,13 +19,13 @@ import type {
 } from "../types";
 import {CandidateGroups} from "./CandidateGroups";
 import {Diagnostics} from "./Diagnostics";
+import {LetterKeys} from "./LetterKeys";
 import {LoadingState} from "./LoadingState";
 import {LinkedRecord, SearchResultCard} from "./SearchResultCard";
 
 export type LookupKind = "dictionary" | "sentences";
 // Matches the query box limit, so a shared link cannot preload a longer query.
 const MAX_QUERY_LENGTH = 2048;
-const MATCH_MODES: MatchMode[] = ["exact", "prefix", "contains"];
 const REQUIREMENTS: TierRequirement[] = [
   "translation",
   "audio",
@@ -61,6 +62,7 @@ export function SearchTool({
   const {dialectName, languageName, locale, number, t, tx} = useI18n();
   const [params, setParams] = useSearchParams();
   const radioName = useId();
+  const queryInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState((params.get("q") ?? "").slice(0, MAX_QUERY_LENGTH));
   const [languageId, setLanguageId] = useState(selectedLanguageId ?? startingLanguage(data, params.get("language")));
   const [corpusId, setCorpusId] = useState(data.corpora.find((item) => item.id === params.get("corpus") && item.languages.includes(languageId))?.id ?? "");
@@ -260,9 +262,9 @@ export function SearchTool({
     setDirection("translation");
   }
 
-  function searchTranslations() {
+  function searchContaining(inDirection: SearchDirection) {
     const next = new URLSearchParams(params);
-    next.set("direction", "translation");
+    next.set("direction", inDirection);
     next.set("mode", "contains");
     setParams(next);
   }
@@ -353,11 +355,14 @@ export function SearchTool({
           <div
             className={`field field--query search-form__query ${direction === "translation" ? "search-form__query--wide" : ""}`}
           >
-            <label htmlFor={`query-${kind}`}>{queryLabel}</label>
+            <div className="field__heading">
+              <label htmlFor={`query-${kind}`}>{queryLabel}</label>
+              {direction === "formosan" && <LetterKeys languageId={languageId} input={queryInput} />}
+            </div>
             <input id={`query-${kind}`} value={query} maxLength={MAX_QUERY_LENGTH} onChange={(event) => {
               resetResults();
               setQuery(event.target.value);
-            }} autoComplete="off" />
+            }} ref={queryInput} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
           </div>
           <div className="search-form__actions">
             <button className="button button--primary" disabled={busy || !canSearch}>
@@ -461,11 +466,18 @@ export function SearchTool({
       {notice && <p className="search-notice" role="status">{notice}</p>}
       {!busy && searched && resultCount === 0 && <div className="empty-state">
         <p>{t("search.noResults")}</p>
-        {direction === "formosan" && translationLanguage && (
-          <button className="button button--quiet" type="button" onClick={searchTranslations}>
-            {tx(`Search ${selectedTranslationLanguage} translations for “${query.trim()}”`, `在${selectedTranslationLanguage}翻譯中搜尋「${query.trim()}」`)}
-          </button>
-        )}
+        <div className="button-row">
+          {match !== "contains" && (
+            <button className="button button--quiet" type="button" onClick={() => searchContaining(direction)}>
+              {tx(`Search for anything containing “${query.trim()}”`, `搜尋包含「${query.trim()}」的內容`)}
+            </button>
+          )}
+          {direction === "formosan" && translationLanguage && (
+            <button className="button button--quiet" type="button" onClick={() => searchContaining("translation")}>
+              {tx(`Search ${selectedTranslationLanguage} translations for “${query.trim()}”`, `在${selectedTranslationLanguage}翻譯中搜尋「${query.trim()}」`)}
+            </button>
+          )}
+        </div>
       </div>}
 
       {linkedRecord && !data.query.error && (

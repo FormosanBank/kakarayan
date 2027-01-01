@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from api.errors import ApiError
@@ -23,7 +23,7 @@ from api.layout import (
     WORDS,
     gram_token,
 )
-from api.search import MatchMode, match_snippet, normalize_surface, normalize_text
+from api.search import MatchMode, match_snippet, normalize_surface_query, normalize_text
 
 SearchDirection = Literal["formosan", "translation"]
 TierRequirement = Literal["translation", "audio", "phonology", "interlinear", "unclear"]
@@ -137,7 +137,7 @@ class Match:
         direction: SearchDirection,
         translation_language: str | None,
     ) -> Match:
-        query = normalize_surface(q) if direction == "formosan" else normalize_text(q)
+        query = normalize_surface_query(q) if direction == "formosan" else normalize_text(q)
         if not query:
             raise ApiError(422, "invalid_parameter", "The query is empty after normalization")
         if BOUNDARY in query or "\0" in query:
@@ -149,6 +149,11 @@ class Match:
         }[mode]
         language = translation_language if direction == "translation" else None
         return cls(query, mode, direction, needle, language or None)
+
+    def exactly(self) -> Match:
+        """Return the match for complete values only."""
+        needle = f"{BOUNDARY}{self.query}{BOUNDARY}"
+        return replace(self, mode="exact", needle=needle)
 
     def index(self, name: str, catalog: ScopeCatalog) -> tuple[str, str]:
         """Return the full-text table for this needle and the expression to match in it."""

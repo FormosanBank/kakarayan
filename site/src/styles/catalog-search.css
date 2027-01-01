@@ -157,13 +157,6 @@
 
 .corpus-actions,
 .detail-actions,
-.button-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
 .detail-actions {
   margin: -20px 0 48px;
 }
@@ -262,6 +255,10 @@
   background: var(--surface);
 }
 
+.search-intent__options input:disabled + span strong {
+  color: inherit;
+}
+
 .search-intent__options input:focus-visible + span {
   position: relative;
   z-index: 1;
@@ -279,6 +276,38 @@
 
 .search-form__fields--controlled {
   grid-template-columns: repeat(2, minmax(170px, 0.72fr)) minmax(280px, 1.6fr) 112px;
+}
+
+.field__heading {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.letter-keys {
+  display: flex;
+  gap: 4px;
+}
+
+.letter-keys button {
+  min-width: 32px;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  background: white;
+  cursor: pointer;
+  font: 500 15px/1 var(--font-body);
+}
+
+.letter-keys button:hover {
+  background: var(--surface);
+}
+
+.letter-keys button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .search-form__query--wide {
@@ -556,6 +585,11 @@
   margin-left: auto;
   color: var(--muted);
   font: 400 12px/1.6 var(--font-mono);
+}
+
+.dictionary-entry__corpora a {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 details.dictionary-entry__corpora {

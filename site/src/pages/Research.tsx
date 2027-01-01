@@ -9,17 +9,17 @@ import {useSearchParams} from "../routing";
 import type {AppData} from "../types";
 
 export function Research({data}: {data: AppData}) {
-  const {tx} = useI18n();
+  const {t, tx} = useI18n();
   const [params, setParams] = useSearchParams();
   const view = params.get("view") === "summaries" ? "summaries" : "builder";
   const [visitedSummaries, setVisitedSummaries] = useState(view === "summaries");
   return (
     <div className="page-wrap">
       <PageIntro
-        title={tx("Research tools", "研究工具")}
+        title={t("research.title")}
       />
       <Tabs items={[["builder", tx("Dataset builder", "資料集產生器")], ["summaries", tx("Linguistic summaries", "語言學摘要")]]}
-        value={view} prefix="research" activation="manual" className="research-tabs" label={tx("Research tools", "研究工具")}
+        value={view} prefix="research" activation="manual" className="research-tabs" label={t("research.title")}
         onChange={(next) => { const values = new URLSearchParams(params); values.set("view", next);
           if (setParams(values) && next === "summaries") setVisitedSummaries(true); }} />
       <div role="tabpanel" id="research-builder" aria-labelledby="research-tab-builder" hidden={view !== "builder"}>

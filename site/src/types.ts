@@ -137,7 +137,8 @@ export interface ModelCatalog {
 export type {Translation, Token, SearchForm, SearchPhonology, TierTranslation, SearchMorpheme, SearchWord, SearchRecord, SentenceSummary, DictionaryEntry} from "./contractTypes";
 
 export type SearchDirection = "formosan" | "translation";
-export type MatchMode = "exact" | "prefix" | "contains";
+export const MATCH_MODES = ["exact", "prefix", "contains"] as const;
+export type MatchMode = (typeof MATCH_MODES)[number];
 export type TierRequirement =
   | "translation"
   | "audio"

@@ -286,7 +286,7 @@ export function StudyDeck({
       {current && (
         <article className="review-card">
           <span>{current.deck} · {current.restoredAt ? tx("restored card", "還原的卡片") : tx("local card", "本機卡片")}</span>
-          <h3>{current.direction === "production" ? current.back : current.front}</h3>
+          <h2>{current.direction === "production" ? current.back : current.front}</h2>
           {!showAnswer ? (
             <button className="button button--primary" onClick={() => setShowAnswer(true)}>
               {tx("Show answer", "顯示答案")}

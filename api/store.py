@@ -36,7 +36,7 @@ from api.lookup import (
 from api.pool import ConnectionPool, QueryBudget, QuerySlots, active_query_budget
 from api.records import sentence_detail, text_detail
 from api.release import ReleaseState, open_release
-from api.search import MatchMode, normalize_surface
+from api.search import MatchMode, normalize_surface_query
 
 FrequencySort = Literal["count", "form"]
 
@@ -221,7 +221,10 @@ class CorpusStore:
                 match,
             ]
         )
-        after = _key_after(cursor, fingerprint)
+        position = _cursor_position(cursor, fingerprint, [int, int])
+        after = (int(position[0]), int(position[1])) if position else (0, 0)
+        if after[0] not in (0, 1):
+            raise ApiError(400, "invalid_cursor", "The cursor is invalid for this query")
         selection = self._catalog.select(language_id, corpus_id, dialect)
         with self.connect() as connection:
             reader = DictionaryReader(
@@ -232,7 +235,7 @@ class CorpusStore:
         return {
             "release_id": self.release_id,
             "items": items,
-            "next_cursor": encode_cursor([rows[limit - 1]["key"]], fingerprint)
+            "next_cursor": encode_cursor([*rows[limit - 1][0]], fingerprint)
             if len(rows) > limit
             else None,
         }
@@ -303,7 +306,7 @@ class CorpusStore:
         limit: int,
         cursor: str | None,
     ) -> dict[str, Any]:
-        start = normalize_surface(prefix or "")
+        start = normalize_surface_query(prefix or "")
         fingerprint = query_fingerprint(
             [
                 "frequencies",

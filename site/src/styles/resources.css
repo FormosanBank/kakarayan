@@ -19,16 +19,6 @@
   color: var(--ink);
 }
 
-.text-button {
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid currentcolor;
-  color: var(--body);
-  background: transparent;
-  cursor: pointer;
-  font: 600 12px/1.4 var(--font-body);
-}
-
 .artifact-list {
   border-top: 1px solid var(--line);
 }
@@ -879,6 +869,8 @@
 }
 
 .release-note span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
 }
 

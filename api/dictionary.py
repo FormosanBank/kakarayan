@@ -27,6 +27,9 @@ _GLOSS_POSITION = 8
 _GLOSS_COUNT = 4
 
 
+Position = tuple[int, int]  # 0 for an exact match or 1, and the headword's key
+
+
 @dataclass
 class _Entry:
     """One headword's evidence. Dictionaries keep first-seen order without repeats."""
@@ -67,51 +70,70 @@ class DictionaryReader:
         # Every headword table has a scope column, so one clause narrows all of them.
         self.scoped = f" AND {selection.in_scopes('e.scope')}" if selection.narrowed else ""
 
-    def headwords(self, *, limit: int, after: int) -> list[sqlite3.Row]:
-        """Return matching headwords in order, reading no further than the page needs."""
-        match, selection = self.match, self.selection
+    def headwords(self, *, limit: int, after: Position) -> list[tuple[Position, str]]:
+        """Return matching headwords: exact matches, then the others, the most common first."""
+        found: list[tuple[Position, str]] = []
+        tiers = (0,) if self.match.mode == "exact" else (0, 1)
+        for tier in tiers[after[0] :]:
+            rows = self._tier(tier, limit - len(found), after[1] if tier == after[0] else 0)
+            found.extend(((tier, row["key"]), row["headword"]) for row in rows)
+            if len(found) == limit:
+                break
+        return found
+
+    def _tier(self, tier: int, limit: int, after: int) -> list[sqlite3.Row]:
+        """Read exact matches, or the others, in key order and no further than the page needs."""
+        selection = self.selection
+        match = self.match if tier else self.match.exactly()
         bounds = (max(selection.first_headword, after + 1), selection.last_headword)
         reverse = match.direction == "translation"
-        parameters: tuple[object, ...]
-        if reverse or (match.mode == "contains" and len(match.query) >= TRIGRAM):
+        conditions: list[str] = []
+        parameters: list[object]
+        if reverse or (match.mode != "exact" and len(match.needle) >= TRIGRAM):
             table, expression = match.index("gloss" if reverse else "headword", self.catalog)
-            source = (
-                f"{table} found CROSS JOIN headwords h ON h.key = found.rowid "
-                f"WHERE {table} MATCH ? AND found.rowid BETWEEN ? AND ?"
-            )
-            parameters, order = (expression, *bounds), "found.rowid"
+            source = f"{table} found CROSS JOIN headwords h ON h.key = found.rowid"
+            conditions += [f"{table} MATCH ?", "found.rowid BETWEEN ? AND ?"]
+            parameters, order = [expression, *bounds], "found.rowid"
+        elif match.mode == "exact":
+            source, order = "headwords h", "h.key"
+            conditions += ["h.language = ?", "h.headword = ?", "h.key BETWEEN ? AND ?"]
+            parameters = [selection.language, match.query, *bounds]
         else:
-            values: tuple[object, ...]
-            condition, values = {
-                "exact": ("h.headword = ?", (match.query,)),
-                "prefix": (
-                    "h.headword >= ? AND h.headword < ?",
-                    (match.query, f"{match.query}\U0010ffff"),
-                ),
-                "contains": ("instr(h.headword, ?) > 0", (match.query,)),
-            }[match.mode]
-            source = f"headwords h WHERE h.language = ? AND {condition} AND h.key BETWEEN ? AND ?"
-            parameters, order = (selection.language, *values, *bounds), "h.headword"
+            # Too short for the index, and so common that a page fills quickly in key order.
+            source, order = "headwords h", "h.key"
+            place = "= 1" if match.mode == "prefix" else "> 0"
+            conditions += ["h.key BETWEEN ? AND ?", f"instr(h.headword, ?) {place}"]
+            parameters = [*bounds, match.query]
         if not reverse:
             # Values found only as complete sentences are searchable but are not headwords.
-            source += (
-                " AND EXISTS (SELECT 1 FROM headword_forms e "
-                f"WHERE e.headword = h.key{self.scoped})"
+            conditions.append(
+                f"EXISTS (SELECT 1 FROM headword_forms e WHERE e.headword = h.key{self.scoped})"
             )
-        elif selection.narrowed:
-            source += (
-                " AND EXISTS (SELECT 1 FROM headword_glosses e "
-                f"WHERE e.headword = h.key{self.scoped} AND {holds_needle('e.value')}"
+            if tier:
+                conditions.append("h.headword <> ?")
+                parameters.append(match.query)
+        else:
+            gloss = (
+                "EXISTS (SELECT 1 FROM headword_glosses e "
+                f"WHERE e.headword = h.key{self.scoped} AND {{}}"
                 " AND (? IS NULL OR e.xml_lang = ?))"
             )
-            parameters += (match.needle, self.language, self.language)
+            if selection.narrowed:
+                conditions.append(gloss.format(holds_needle("e.value")))
+                parameters += [match.needle, self.language, self.language]
+            if tier:
+                conditions.append("NOT " + gloss.format("e.value = ?"))
+                parameters += [match.query, self.language, self.language]
         return self.connection.execute(
-            f"SELECT h.key, h.headword FROM {source} ORDER BY {order} LIMIT ?",
+            f"SELECT h.key, h.headword FROM {source} WHERE {' AND '.join(conditions)} "
+            f"ORDER BY {order} LIMIT ?",
             (*parameters, limit),
         ).fetchall()
 
-    def items(self, headwords: Sequence[sqlite3.Row], language_id: str) -> list[dict[str, Any]]:
-        entries = [self._read(row["key"], row["headword"]) for row in headwords]
+    def items(
+        self, headwords: Sequence[tuple[Position, str]], language_id: str
+    ) -> list[dict[str, Any]]:
+        entries = [self._read(key, headword) for (_, key), headword in headwords]
         keys = sorted({key for entry in entries for key in entry.examples})
         summaries = sentence_summaries(self.connection, keys, self.match.query)
         examples = dict(zip(keys, summaries, strict=True))

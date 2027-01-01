@@ -9,6 +9,11 @@ exports.
 - Case-insensitive matching uses Unicode case folding.
 - Orthographic forms retain diacritics, apostrophes, and internal punctuation. Surrounding
   whitespace and punctuation are removed.
+- `api/character_variants.json` lists other ways to write the same character, which match each
+  other: the curly apostrophes that phones type and the straight one that FormosanBank writes,
+  and Chinese forms such as 臺 and 台. Different words, such as 妳 and 你, stay apart.
+- In a typed Formosan query, an apostrophe at either end is a letter and not a quotation mark,
+  because a glottal stop can begin or end a word.
 - Translation and gloss text collapses repeated whitespace and removes surrounding
   punctuation. Internal punctuation and characters are preserved.
 - Empty normalized queries are invalid.
@@ -29,10 +34,14 @@ The executable golden cases are in `tests/fixtures/search-semantics.json`.
 - `prefix`: the complete normalized value starts with the normalized query.
 - `contains`: the normalized value contains the normalized query.
 
-Contains is the interface default. Searching `where should` does not exactly equal
+Sentence lookup starts with contains and dictionary lookup with exact. Searching `where should` does not exactly equal
 `If we reap the rice, where should we dry it?`; it is a contains match. Highlights use
 the normalized match positions mapped back to the unchanged displayed spelling, including
 case-fold expansions, combining marks, and nonbreaking spaces.
+
+Dictionary results list complete matches first, then the other prefix or contains matches.
+Within each group the most common word in the language comes first. Sentence results follow
+source order.
 
 These definitions apply in both directions. A Formosan-direction sentence query searches
 original, standardized, and alternate `FORM` values at S, W, and M levels, plus the selected

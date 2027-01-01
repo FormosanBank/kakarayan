@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
@@ -26,6 +27,14 @@ def verify_site(root: Path, *, total_limit: int, file_limit: int) -> dict[str, i
     for relative in required:
         if not (root / relative).is_file():
             raise VerificationError(f"Site output is missing {relative}")
+    # GitHub Pages answers 404 for a page without its own file, and search engines drop it.
+    sitemap = (root / "sitemap.xml").read_text(encoding="utf-8")
+    pages = re.findall(r"<loc>https://[^/]+/[^/]+/([^<]*)</loc>", sitemap)
+    if not pages:
+        raise VerificationError("The sitemap lists no pages")
+    for page in pages:
+        if not (root / (f"{page}.html" if page else "index.html")).is_file():
+            raise VerificationError(f"The sitemap lists a page without a file: {page}")
     files = [path for path in root.rglob("*") if path.is_file()]
     total = sum(path.stat().st_size for path in files)
     largest = max((path.stat().st_size for path in files), default=0)

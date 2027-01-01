@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
+from pathlib import Path
 from typing import Literal
 
 MatchMode = Literal["exact", "prefix", "contains"]
@@ -18,13 +20,35 @@ _EDGE_PUNCTUATION = "".join(
 # "-an", "=ku", "<um>", and "*" are part of how a linguist writes the form.
 _SENTENCE_PUNCTUATION = ' \t\n\r.,;:!?^"()[]…“”„«»「」『』，。！？、；：（）〈〉《》【】'
 _WINDOW_CHARS = 2048
+# Other ways to write the same character: the curly apostrophes that phones type, and Chinese
+# forms such as 臺 and 台. The site reads the same file to highlight matches.
+_VARIANTS = [
+    (variant, character)
+    for character, variants in json.loads(
+        Path(__file__).with_name("character_variants.json").read_bytes()
+    ).items()
+    for variant in variants
+]
+
+
+def _unify(value: str) -> str:
+    """Write every variant one way. On long texts this is far faster than str.translate."""
+    if not value.isascii():
+        for variant, character in _VARIANTS:
+            value = value.replace(variant, character)
+    return value
 
 
 def normalize_surface(value: str | None) -> str:
     """Normalize one orthographic form without discarding phonemic marks."""
     if not value:
         return ""
-    return unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION).casefold()
+    return _unify(unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION)).casefold()
+
+
+def normalize_surface_query(value: str) -> str:
+    """Normalize a typed form, where a curly mark at either end is a letter and not a quote."""
+    return normalize_surface(_unify(value))
 
 
 def spelling(value: str) -> str:
@@ -37,7 +61,7 @@ def normalize_text(value: str | None) -> str:
     if not value:
         return ""
     collapsed = " ".join(unicodedata.normalize("NFC", value).split())
-    return collapsed.strip(_EDGE_PUNCTUATION).casefold()
+    return _unify(collapsed.strip(_EDGE_PUNCTUATION)).casefold()
 
 
 def _match_offset(text: str, needle: str) -> int:

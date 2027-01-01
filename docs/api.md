@@ -182,7 +182,8 @@ indefinitely.
 ## HTTP and privacy behavior
 
 - Successful release-scoped GET responses cache publicly for five minutes; response fixes
-  do not change the underlying immutable release.
+  do not change the underlying immutable release. For a day after that, browsers that support
+  `stale-while-revalidate` show their copy of a lookup while they refresh it. Exports do not.
 - Catalogue responses use a short public cache.
 - Readiness and error responses are not treated as immutable data.
 - CORS accepts only configured exact origins and never credentials.

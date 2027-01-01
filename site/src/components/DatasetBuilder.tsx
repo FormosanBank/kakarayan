@@ -20,7 +20,7 @@ import {createDatasetRecipe, datasetScopeFromUrl, datasetScopeToUrl, type Datase
 import {useI18n} from "../i18n";
 import {Link, useSearchParams} from "../routing";
 import {availableTranslation, translationCounts, translationLanguageName} from "../translationLanguages";
-import type {AppData, MatchMode, SearchDirection} from "../types";
+import {MATCH_MODES, type AppData, type MatchMode, type SearchDirection} from "../types";
 import {DatasetPreview} from "./DatasetPreview";
 import {Tabs} from "./Tabs";
 
@@ -54,7 +54,7 @@ function startDownload(url: string, filename: string) {
 }
 
 export function DatasetBuilder({data, active = true}: {data: AppData; active?: boolean}) {
-  const {languageName, locale, number, tx} = useI18n();
+  const {languageName, locale, number, t, tx} = useI18n();
   const [urlParams, setUrlParams] = useSearchParams();
   const urlScope = useMemo(() => datasetScopeFromUrl(urlParams, data), [urlParams, data]);
   const acceptedScope = useRef(datasetScopeToUrl(urlScope).toString());
@@ -459,7 +459,7 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
               </label>
             )}
             <label className="field">{queryLabel}<input value={query} maxLength={2048} onChange={(event) => setQuery(event.target.value)} /></label>
-            <label className="field">{tx("Match", "比對方式")}<select value={match} onChange={(event) => setMatch(event.target.value as MatchMode)}><option value="exact">{tx("Exact", "完全相符")}</option><option value="prefix">{tx("Prefix", "前綴")}</option><option value="contains">{tx("Contains", "包含")}</option></select></label>
+            <label className="field">{tx("Match", "比對方式")}<select value={match} onChange={(event) => setMatch(event.target.value as MatchMode)}>{MATCH_MODES.map((mode) => <option key={mode} value={mode}>{t(`search.${mode}`)}</option>)}</select></label>
           </div>
 
           <details className="builder__search-scope">

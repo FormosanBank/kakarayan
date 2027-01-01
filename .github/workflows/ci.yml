@@ -88,18 +88,25 @@ jobs:
           KAKARAYAN_HOSTNAME: http://localhost
           KAKARAYAN_CORS_ORIGINS: https://formosanbank.github.io
           KAKARAYAN_API_IMAGE: kakarayan-api:${{ github.sha }}
-          COMPOSE_FILE: compose.yaml:unlimited.yaml
+          COMPOSE_FILE: compose.yaml:test.yaml
         run: |
           uv run python -m api.prepare_release \
             --manifest build/container-fixture/release-manifest.json \
             --data-root deploy/lightsail/data
           cd deploy/lightsail
-          printf 'services: {api: {environment: {KAKARAYAN_REQUESTS_PER_MINUTE: 60000, KAKARAYAN_REQUEST_BURST: 60000}}}\n' > unlimited.yaml
+          # No rate limit, and one private port because a runner may already use 80 or 443.
+          cat > test.yaml <<'YAML'
+          services:
+            api:
+              environment: {KAKARAYAN_REQUESTS_PER_MINUTE: 60000, KAKARAYAN_REQUEST_BURST: 60000}
+            caddy:
+              ports: !override ["127.0.0.1:18080:80"]
+          YAML
           sudo chown -R 10001:10001 data
           trap 'docker compose logs api caddy | tail -40; docker compose down; sudo rm -r data' EXIT
           docker compose up -d --wait api caddy
-          release="$(curl --fail --silent http://localhost/readyz | jq -er .release_id)"
-          query="http://localhost/v1/releases/$release/dictionary?q=lima&language_id=lang_amis"
+          release="$(curl --fail --silent http://localhost:18080/readyz | jq -er .release_id)"
+          query="http://localhost:18080/v1/releases/$release/dictionary?q=lima&language_id=lang_amis"
           touch probing
           (
             count=0
@@ -169,24 +176,17 @@ jobs:
           npm --prefix site run build
           uv run python -m publisher.verify_site --site site/dist
 
+      # A push to main gates the release and repeats only Chromium: the pull request covered every
+      # engine, and the others need system packages from a mirror that is sometimes very slow.
       - name: Install browser engines
-        working-directory: site
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            npx playwright install --with-deps chromium firefox webkit
-          else
-            npx playwright install --with-deps chromium
-          fi
+        run: >-
+          npm --prefix site exec -- playwright install --with-deps
+          ${{ github.event_name == 'push' && 'chromium' || 'chromium firefox webkit' }}
 
       - name: Run browser journey and accessibility checks
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            npm --prefix site run test:e2e
-          else
-            npm --prefix site run test:e2e -- --project=desktop-chromium
-          fi
+        run: >-
+          npm --prefix site run test:e2e --
+          ${{ github.event_name == 'push' && '--project=desktop-chromium' || '' }}
 
       - name: Retain browser reports and failure traces
         if: always()

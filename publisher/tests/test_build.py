@@ -14,11 +14,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from jsonschema import ValidationError
+from pycldf import Generic
 
 from api.release import open_release
 from publisher import PUBLIC_DOWNLOAD_PATHS
 from publisher.build import BuildError, Source, _release_id, build_release
-from publisher.cldf_export import write_cldf_package
+from publisher.cldf_export import validate_cldf, write_cldf_package
 from publisher.format_aligned import write_aligned_package
 from publisher.format_tabular import _sentence_records
 from publisher.verify_release import verify_release
@@ -384,6 +385,42 @@ def test_cldf_streams_and_validates_large_source_fields(
     assert counts["examples"] == 2
     with zipfile.ZipFile(tmp_path / "large-cldf.zip") as archive:
         assert large_translation.encode() in archive.read("examples.csv")
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("ID", "example-0", "example-0"),
+        ("ID", "not an id", "invalid lexical value"),
+        ("Language_ID", "lang_missing", "not found in table"),
+        ("Primary_Text", "", "required column value is missing"),
+    ],
+)
+def test_cldf_validated_in_parts_keeps_every_rule(
+    tmp_path: Path, column: str, value: str, message: str
+) -> None:
+    dataset = Generic.in_dir(tmp_path)
+    dataset.add_component("LanguageTable")
+    dataset.add_component("ExampleTable")
+    dataset.write(
+        LanguageTable=[{"ID": "lang_amis", "Name": "Amis"}],
+        ExampleTable=[
+            {"ID": f"example-{number}", "Language_ID": "lang_amis", "Primary_Text": "lima\nlima"}
+            for number in range(100)
+        ],
+    )
+    validate_cldf(tmp_path, part_bytes=1_000)
+
+    examples = tmp_path / "examples.csv"
+    with examples.open(encoding="utf-8", newline="") as source:
+        rows = list(csv.DictReader(source))
+    rows[-1][column] = value
+    with examples.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.DictWriter(output, rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(ValueError, match=message):
+        validate_cldf(tmp_path, part_bytes=1_000)
 
 
 def test_cldf_includes_babuza_favorlang_language_reference(

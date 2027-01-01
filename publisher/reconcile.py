@@ -11,8 +11,9 @@ import math
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -35,43 +36,45 @@ def _require_equal(label: str, actual: object, expected: object) -> None:
         raise ReconciliationError(f"{label} differs: expected {expected!r}, received {actual!r}")
 
 
-def _coerce_row(table: str, row: Mapping[str, Any], *, delimited: bool = False) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for column in TABLE_COLUMNS[table]:
-        value = row.get(column)
-        if delimited and value == r"\N":
-            value = None
-        elif delimited and isinstance(value, str) and value.startswith("\\\\"):
-            value = value[1:]
-        elif value is not None and column in INTEGER_COLUMNS:
-            value = (
-                1
-                if value is True or value == "True"
-                else 0
-                if value is False or value == "False"
-                else int(value)
-            )
-        elif value is not None and column in REAL_COLUMNS:
-            value = float(value)
-        result[column] = value
-    return result
-
-
 Scan = tuple[int, str]  # row count and digest of every value in order
+_BATCH_ROWS = 4096
+_encode = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode
 
 
-def _scan(table: str, rows: Iterable[Mapping[str, Any]], *, delimited: bool = False) -> Scan:
+def _integer(value: Any) -> int:
+    return {"True": 1, "False": 0}[value] if value in ("True", "False") else int(value)
+
+
+def _undelimited(value: str) -> str | None:
+    """Undo the null marker and the escape that `delimited_cell` writes."""
+    if value == r"\N":
+        return None
+    return value[1:] if value.startswith("\\\\") else value
+
+
+def _scan(table: str, rows: Iterable[Sequence[Any]], *, delimited: bool = False) -> Scan:
+    """Digest rows whose values are in the table's column order."""
+    numbers = [
+        (index, _integer if column in INTEGER_COLUMNS else float)
+        for index, column in enumerate(TABLE_COLUMNS[table])
+        if column in INTEGER_COLUMNS | REAL_COLUMNS
+    ]
     digest = hashlib.sha256()
     count = 0
-    for raw in rows:
-        count += 1
-        row = _coerce_row(table, raw, delimited=delimited)
-        digest.update(
-            json.dumps(
-                list(row.values()), ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            ).encode()
-            + b"\n"
-        )
+    # Batches have a fixed size, so equal rows give equal digests from every reader.
+    for batch in batched(rows, _BATCH_ROWS, strict=False):
+        values: list[list[Any]] = [
+            [_undelimited(value) if value[:1] == "\\" else value for value in row]
+            if delimited
+            else list(row)
+            for row in batch
+        ]
+        for row in values:
+            for index, number in numbers:
+                if row[index] is not None:
+                    row[index] = number(row[index])
+        count += len(values)
+        digest.update(_encode(values).encode())
     return count, digest.hexdigest()
 
 
@@ -82,7 +85,7 @@ def _scan_database(database: Path, table: str) -> Scan:
     with open_release(database) as connection:
         return _scan(
             table,
-            map(dict, connection.execute(f"SELECT {columns} FROM {table} ORDER BY key")),
+            connection.execute(f"SELECT {columns} FROM {table} ORDER BY key"),
         )
 
 
@@ -96,10 +99,10 @@ def _scan_csv(path: Path, table: str) -> Scan:
             archive.open(name) as raw,
             io.TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
         ):
-            reader = csv.DictReader(stream)
+            reader = csv.reader(stream)
             _require_equal(
                 f"{path.name}:{name} header",
-                tuple(reader.fieldnames or ()),
+                tuple(next(reader, ())),
                 TABLE_COLUMNS[table],
             )
             return _scan(table, reader, delimited=True)
@@ -129,7 +132,11 @@ def _scan_parquet(path: Path, table: str) -> Scan:
         )
         return _scan(
             table,
-            (row for batch in parquet.iter_batches(batch_size=4096) for row in batch.to_pylist()),
+            (
+                row
+                for batch in parquet.iter_batches(batch_size=_BATCH_ROWS)
+                for row in zip(*(column.to_pylist() for column in batch.columns), strict=True)
+            ),
         )
 
 

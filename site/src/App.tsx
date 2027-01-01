@@ -17,6 +17,7 @@ import {Home} from "./pages/Home";
 import {Learn} from "./pages/Learn";
 import {Lookup} from "./pages/Lookup";
 import {Models} from "./pages/Models";
+import {isPagePath, pageDescription, pageInfo, robotsPolicy, type PagePath} from "./pageInfo";
 import {routeHref} from "./routePaths";
 import {Link, RoutingProvider, useRoutePath} from "./routing";
 
@@ -116,31 +117,17 @@ function RouteContent({data}: {data: NonNullable<ReturnType<typeof useAppData>["
   const path = useRoutePath();
   const previousPath = useRef(path);
   const {locale, t, tx} = useI18n();
-  const routes: Record<string, Route> = {
-    "/": {title: t("home.title"), page: <Home data={data} />},
-    "/learn": {title: t("learn.title"), description: t("learn.lede"), page: <Learn data={data} />},
-    "/explore": {title: t("explore.title"), page: <Explore data={data} />},
-    "/lookup": {
-      title: tx("Dictionary and sentences", "單詞釋義與語境例句"),
-      description: tx(
-        "Switch between dictionary meanings and sentences in context over the same public corpus data.",
-        "在同一套公開語料資料中切換單詞釋義與語境例句。",
-      ),
-      page: <Lookup data={data} />,
-    },
-    "/research": {title: tx("Research tools", "研究工具"), page: <Research data={data} />},
-    "/docs": {
-      title: tx("Docs", "文件"),
-      description: tx(
-        "Browse FormosanBank corpus, format, rights, and developer documentation.",
-        "瀏覽 FormosanBank 語料、格式、權利與開發者文件。",
-      ),
-      page: <Guide data={data} />,
-    },
-    "/downloads": {title: t("download.title"), description: t("download.lede"), page: <Downloads data={data} />},
-    "/developers": {title: t("developers.title"), page: <Developers data={data} />},
-    "/models": {title: t("models.title"), page: <Models data={data} />},
-    "/about": {title: t("about.title"), page: <About data={data} />},
+  const pages: Record<PagePath, ReactNode> = {
+    "/": <Home data={data} />,
+    "/lookup": <Lookup data={data} />,
+    "/learn": <Learn data={data} />,
+    "/explore": <Explore data={data} />,
+    "/research": <Research data={data} />,
+    "/downloads": <Downloads data={data} />,
+    "/developers": <Developers data={data} />,
+    "/docs": <Guide data={data} />,
+    "/models": <Models data={data} />,
+    "/about": <About data={data} />,
   };
   const language = path.startsWith("/languages/")
     ? data.languages.find((item) => item.id === decodedId(path.slice("/languages/".length)))
@@ -152,11 +139,13 @@ function RouteContent({data}: {data: NonNullable<ReturnType<typeof useAppData>["
     ? {title: language.name, page: <LanguageDetail data={data} language={language} />}
     : corpus
       ? {title: corpus.name, page: <CorpusDetail data={data} corpus={corpus} />}
-      : routes[path];
+      : isPagePath(path)
+        ? {title: t(pageInfo[path].title), description: t(pageDescription(path)), page: pages[path]}
+        : undefined;
   const route: Route = known ?? {title: tx("Page not found", "找不到頁面"), page: <NotFound />};
   const found = known !== undefined;
   const routeTitle = route.title;
-  const routeDescription = route.description ?? t("home.lede");
+  const routeDescription = route.description ?? t("site.summary");
   useEffect(() => {
     // Only a real page gets its own canonical URL; anything else points at the home page.
     const canonicalUrl = new URL(routeHref(found ? path : "/"), window.location.origin).href;
@@ -173,7 +162,7 @@ function RouteContent({data}: {data: NonNullable<ReturnType<typeof useAppData>["
       ?.setAttribute("content", locale === "zh-Hant" ? "zh_TW" : "en_US");
     document
       .querySelector('meta[name="robots"]')
-      ?.setAttribute("content", `${path === "/lookup" ? "noindex" : "index"},follow,noai,noimageai`);
+      ?.setAttribute("content", robotsPolicy(path));
   }, [found, locale, path, routeDescription, routeTitle]);
   useEffect(() => {
     if (previousPath.current !== path) document.getElementById("main")?.focus({preventScroll: true});

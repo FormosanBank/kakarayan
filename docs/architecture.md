@@ -88,7 +88,8 @@ The API owns:
 - bounded queue waits and route-specific query deadlines;
 - health, readiness, release identity, and privacy-preserving operational records.
 
-Successful release-scoped GET responses are public and cacheable for five minutes. The data
+Successful release-scoped GET responses are public and cacheable for five minutes, and lookups may
+be shown for a day while a browser refreshes them. The data
 release is immutable, but API representations may receive bug fixes. Validation and readiness
 responses are not cached. Query length, page size, SQLite work, and export rows have high finite limits. Export
 bytes are streamed rather than buffered in API memory.
@@ -131,6 +132,8 @@ does not build a browser search engine or a second source projection.
 ## External services
 
 - GitHub Pages serves the application and static metadata.
+  The build writes one HTML file and sitemap entry for each page, language, and corpus listed in
+  `site/src/pageInfo.ts` and the catalogues, because Pages answers 404 for any other address.
 - GitHub Releases serves immutable prepared downloads and the compressed query read model.
 - The Tokyo Lightsail Docker deployment serves the query API.
 - Hugging Face model services provide optional MT and ASR.

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 import subprocess
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 
 import pytest
@@ -48,40 +48,31 @@ def test_unknown_sentence_identifiers_are_not_found(client, identifier):
     assert response.json()["error"]["code"] == "sentence_not_found"
 
 
-def test_headword_definitions_survive_frequent_earlier_sentences(settings, public_repo, tmp_path):
+def _sense(text, language="eng", alternate=False):
+    version = ' ver="alt"' if alternate else ""
+    return f'<TRANSL xml:lang="{language}"{version}>{text}</TRANSL>'
+
+
+@contextmanager
+def _corpora(settings, public_repo, tmp_path, corpora):
+    """Serve extra corpora, given as (form, translations) rows, next to the fixture corpus."""
     first = public_repo / "Corpora" / "TestCorpus"
     source = (first / "XML" / "fixture.xml").read_text()
     header = source[: source.index("<AUDIO")]
-
-    def sense(text, language="eng", alternate=False):
-        version = ' ver="alt"' if alternate else ""
-        return f'<TRANSL xml:lang="{language}"{version}>{text}</TRANSL>'
-
-    def add(corpus, text_id, rows):
+    for corpus, rows in corpora.items():
         folder = public_repo / "Corpora" / corpus / "XML"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=True)
         (folder.parent / "README.md").write_bytes((first / "README.md").read_bytes())
         body = "".join(
-            f'<S id="{text_id}-{index}"><FORM kindOf="original">{form}</FORM>{senses}</S>'
+            f'<S id="{corpus}-{index}"><FORM kindOf="original">{form}</FORM>{senses}</S>'
             for index, (form, senses) in enumerate(rows)
         )
-        (folder / f"{text_id}.xml").write_text(
-            header.replace('id="fixture"', f'id="{text_id}"') + body + "</TEXT>"
+        (folder / f"{corpus}.xml").write_text(
+            header.replace('id="fixture"', f'id="{corpus}"') + body + "</TEXT>"
         )
-
-    gloss = (
-        '<W id="gloss"><FORM kindOf="original">lima</FORM>'
-        '<TRANSL xml:lang="eng" kindOf="gloss">NUM</TRANSL></W>'
-    )
-    stories = [("lima waco", sense(f"Story {n}.")) for n in range(30)]
-    stories[0] = ("lima waco", sense("Story 0.") + gloss)
-    add("AStories", "stories", stories)
-    long_entry = sense("five") + "".join(sense(f"sense {n}", alternate=True) for n in range(20))
-    add("YDictionary", "headwords", [("lima", long_entry), ("waco", "")])
-    add("ZDictionary", "entries", [("lima", sense("hand") + sense("五", "zho"))])
     subprocess.run(["git", "-C", str(public_repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(public_repo), "commit", "-qm", "dictionaries"], check=True)
-    release = build_release(public_repo, tmp_path / "dictionary-release")
+    subprocess.run(["git", "-C", str(public_repo), "commit", "-qm", "more corpora"], check=True)
+    release = build_release(public_repo, tmp_path / "larger-release")
     configured = replace(
         settings,
         manifest_path=release.output / "release-manifest.json",
@@ -89,7 +80,23 @@ def test_headword_definitions_survive_frequent_earlier_sentences(settings, publi
         expected_sha256=None,
     )
     with TestClient(create_app(configured)) as client:
-        url = f"/v1/releases/{release.release_id}/dictionary"
+        yield client, f"/v1/releases/{release.release_id}/dictionary"
+
+
+def test_headword_definitions_survive_frequent_earlier_sentences(settings, public_repo, tmp_path):
+    gloss = (
+        '<W id="gloss"><FORM kindOf="original">lima</FORM>'
+        '<TRANSL xml:lang="eng" kindOf="gloss">NUM</TRANSL></W>'
+    )
+    stories = [("lima waco", _sense(f"Story {n}.")) for n in range(30)]
+    stories[0] = ("lima waco", _sense("Story 0.") + gloss)
+    long_entry = _sense("five") + "".join(_sense(f"sense {n}", alternate=True) for n in range(20))
+    corpora = {
+        "AStories": stories,
+        "YDictionary": [("lima", long_entry), ("waco", "")],
+        "ZDictionary": [("lima", _sense("hand") + _sense("五", "zho"))],
+    }
+    with _corpora(settings, public_repo, tmp_path, corpora) as (client, url):
         query = {"q": "lima", "language_id": "lang_amis", "match": "exact"}
         item = client.get(url, params=query).json()["items"][0]
         texts = [meaning["text"] for meaning in item["meanings"]]
@@ -104,6 +111,33 @@ def test_headword_definitions_survive_frequent_earlier_sentences(settings, publi
         assert [meaning["text"] for meaning in scoped["items"][0]["meanings"]] == ["hand", "五"]
         chinese = client.get(url, params={**query, "translation_language": "zho"}).json()
         assert chinese["items"][0]["meanings"][0] == {"text": "五", "xml_lang": "zho"}
+
+
+def test_exact_matches_lead_and_common_words_come_first(settings, public_repo, tmp_path):
+    rows = [("'a'am", _sense("watery rice"))] * 9 + [("ranom", _sense("water"))] * 2
+    rows += [("nanom", _sense("water"))] * 5 + [("nanomen", _sense("to water a field"))] * 3
+    with _corpora(settings, public_repo, tmp_path, {"Words": rows}) as (client, url):
+
+        def words(q, match, direction, **scope):
+            found, cursor = [], None
+            while True:  # One result per page, so every page boundary is crossed.
+                query = {"q": q, "match": match, "direction": direction, "limit": 1, **scope}
+                query |= {"language_id": "lang_amis", "translation_language": "eng"}
+                page = client.get(url, params=query | ({"cursor": cursor} if cursor else {}))
+                found += [item["headword"] for item in page.json()["items"]]
+                cursor = page.json()["next_cursor"]
+                if not cursor:
+                    return found
+
+        ranked = ["nanom", "ranom", "'a'am", "nanomen"]
+        assert words("water", "contains", "translation") == ranked
+        assert words("water", "contains", "translation", corpus_id="corpus_words") == ranked
+        assert words("water", "exact", "translation") == ranked[:2]
+        assert words("nanom", "prefix", "formosan") == ["nanom", "nanomen"]
+        assert words("anom", "contains", "formosan") == ["nanom", "nanomen", "ranom"]
+        # The fixture corpus adds lima and rima. Equally common words are in alphabetical order.
+        everything = ["'a'am", "nanom", "lima", "nanomen", "ranom", "rima"]
+        assert words("m", "contains", "formosan") == everything
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0", "-1"])

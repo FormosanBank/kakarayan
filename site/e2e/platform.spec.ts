@@ -217,7 +217,7 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   await page.goto("lookup?type=dictionary");
   await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
   await page.getByText("Search options", {exact: true}).click();
-  await expect(page.getByRole("radio", {name: "Normalized exact"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Exact"})).toBeChecked();
   await page.locator(".search-form__query input").fill("lima");
   const dictionaryResponse = page.waitForResponse(/\/dictionary\?/u);
   await page.getByRole("button", {name: "Search", exact: true}).click();
@@ -253,7 +253,7 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   await expect(page.locator(".result-card--summary").filter({hasText: fragmentTranslation}))
     .toBeVisible();
 
-  await page.getByText("Normalized exact", {exact: true}).click();
+  await page.getByText("Exact", {exact: true}).click();
   await page.locator(".search-form__query input").fill(exactTranslation);
   const exactTranslationResponse = page.waitForResponse(/\/concordance\?/u);
   await page.getByRole("button", {name: "Search", exact: true}).click();
@@ -281,6 +281,22 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   expect(exported.headers()["content-type"]).toContain("text/csv");
   expect((await exported.text()).trim().split("\n")).toHaveLength(2);
   await expectAccessible(page);
+});
+
+test("each page has its own file with its own title and address", async ({page}) => {
+  for (const [path, title] of [["learn", "Learn"], ["languages/lang_amis", "Amis"]] as const) {
+    const html = await readFile(`dist/${path}.html`, "utf8");
+    expect(html).toContain(`<title>${title} | Kakarayan</title>`);
+    expect(html).toContain(`<link rel="canonical" href="https://formosanbank.github.io/kakarayan/${path}" />`);
+    expect(html).toContain('content="index,follow,noai,noimageai"');
+    const missing: string[] = [];
+    page.on("response", (response) => { if (response.status() >= 400) missing.push(response.url()); });
+    await page.goto(path);
+    await expect(page).toHaveTitle(`${title} | Kakarayan`);
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/kakarayan/icon.svg");
+    expect(missing).toEqual([]);
+  }
+  expect(await readFile("dist/lookup.html", "utf8")).toContain('content="noindex,follow,noai,noimageai"');
 });
 
 test("the GitHub Pages fallback restores a clean deep link", async ({page}) => {
@@ -360,7 +376,7 @@ test("sentence and reverse dictionary lookup use summaries then on-demand detail
   const reverseSummary = page.locator(".result-card--summary").first();
   await expect(reverseSummary.locator(".translation-text mark")).toHaveText("fictional");
 
-  await page.getByText("Normalized exact", {exact: true}).click();
+  await page.getByText("Exact", {exact: true}).click();
   await page.locator(".search-form__query input").fill("five.word");
   await page.getByRole("button", {name: "Search", exact: true}).click();
   const tierMatch = page.locator(".result-card--summary").first();
@@ -523,12 +539,39 @@ test("the home page searches either way and remembers the language", async ({pag
   await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
 });
 
+test("letters missing from common keyboards can be inserted at the cursor", async ({page}) => {
+  for (const [path, name] of [["lookup", "Tsou word"], ["", "Word, or its Chinese meaning"]] as const) {
+    await page.goto(path);
+    await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Tsou"});
+    const query = page.getByRole("textbox", {name});
+    await query.fill("mc");
+    await query.press("ArrowLeft");
+    await page.getByRole("button", {name: "ʉ", exact: true}).click();
+    await expect(query).toBeFocused();
+    await page.keyboard.type("x");
+    await expect(query).toHaveValue("mʉxc");
+    await expect(query).toHaveAttribute("autocapitalize", "none");
+    await expectAccessible(page);
+    await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
+    await expect(page.getByRole("button", {name: "ʉ", exact: true})).toHaveCount(0);
+  }
+});
+
 test("an empty Formosan result offers the same words in translations", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   await page.goto("lookup?type=sentences&q=fictional&language=lang_amis");
   await page.getByRole("button", {name: "Search English translations for “fictional”"}).click();
   await expect(page.locator(".result-card--summary").first()).toContainText("A fictional translated line.");
   await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:eng");
+});
+
+test("an exact search without results offers longer matches", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=dictionary&q=lim&language=lang_amis");
+  await page.getByRole("button", {name: "Search for anything containing “lim”"}).click();
+  await expect(page.locator(".dictionary-entry h2").first()).toContainText("lima");
+  await expect(page).toHaveURL(/mode=contains/u);
+  await expect(page.getByRole("button", {name: /Search for anything containing/u})).toHaveCount(0);
 });
 
 test("lookup and record requests never leave stale results on screen", async ({page}) => {
@@ -881,12 +924,20 @@ test("tool layouts reflow in both locales and respect reduced motion", async ({p
     await page.getByRole("button", {name: locale === "en" ? "EN English" : "繁中 Traditional Chinese", exact: true}).click();
     for (const width of [320, 375, 768, 1280]) {
       await page.setViewportSize({width, height: 900});
-      for (const route of ["lookup", "learn", "research?language=lang_amis", "developers", "downloads"]) {
+      for (const route of [
+        "", "lookup", "lookup?type=dictionary&q=lima&language=lang_amis", "learn", "research?language=lang_amis",
+        "developers", "downloads", "about", "docs", "explore", "models",
+      ]) {
         await page.goto(route);
         await page.evaluate(() => { document.documentElement.style.scrollbarGutter = "stable"; });
         await expect(page.getByRole("heading", {level: 1})).toBeVisible();
         await expect(page.locator("html")).toHaveAttribute("lang", locale);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${locale} ${width} ${route}`).toBe(true);
+        // Late content must not push a visible footer down, and small buttons must stay tappable.
+        expect((await page.locator(".footer").boundingBox())?.y, `${width} ${route} footer`).toBeGreaterThanOrEqual(900);
+        for (const button of await page.locator(".text-button:visible").all()) {
+          expect((await button.boundingBox())?.height, `${width} ${route} button`).toBeGreaterThanOrEqual(24);
+        }
       }
     }
   }
