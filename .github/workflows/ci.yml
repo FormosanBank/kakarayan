@@ -176,11 +176,17 @@ jobs:
           npm --prefix site run build
           uv run python -m publisher.verify_site --site site/dist
 
+      # A push to main gates the release and repeats only Chromium: the pull request covered every
+      # engine, and the others need system packages from a mirror that is sometimes very slow.
       - name: Install browser engines
-        run: npm --prefix site exec -- playwright install --with-deps chromium firefox webkit
+        run: >-
+          npm --prefix site exec -- playwright install --with-deps
+          ${{ github.event_name == 'push' && 'chromium' || 'chromium firefox webkit' }}
 
-      - name: Run browser journey and accessibility checks in every engine
-        run: npm --prefix site run test:e2e
+      - name: Run browser journey and accessibility checks
+        run: >-
+          npm --prefix site run test:e2e --
+          ${{ github.event_name == 'push' && '--project=desktop-chromium' || '' }}
 
       - name: Retain browser reports and failure traces
         if: always()
