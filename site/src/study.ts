@@ -1,5 +1,6 @@
 import {trustedAudioUrl} from "./audioUrls";
 import {spreadsheetCell} from "./exportText";
+import {preferredTranslations} from "./translationLanguages";
 import type {DictionaryEntry, SearchRecord} from "./types";
 
 export type Grade = "again" | "hard" | "good" | "easy";
@@ -148,8 +149,7 @@ export function cardFromRecord(
   const now = new Date().toISOString();
   const front = record.standard || record.original;
   const back =
-    record.translations
-      .filter((item) => item.text && (!targetLanguage || item.xml_lang === targetLanguage))
+    preferredTranslations(record.translations.filter((item) => item.text), targetLanguage)
       .map((item) => item.text)
       .join(" · ") || record.original || front;
   return {

@@ -25,6 +25,12 @@ export function translationLanguageName(xmlLang: string, locale: Locale): string
   return values?.[locale === "zh-Hant" ? 1 : 0] ?? xmlLang.toLocaleUpperCase();
 }
 
+/** Keep the translations in the chosen language or, when there are none, all of them. */
+export function preferredTranslations<T extends {xml_lang: string}>(items: readonly T[], chosen: string): T[] {
+  const preferred = items.filter((item) => item.xml_lang === chosen);
+  return preferred.length ? preferred : [...items];
+}
+
 /** Count translated sentences by language in one Formosan language and optional corpus. */
 export function translationCounts(data: AppData, languageId: string, corpusId: string): TranslationCounts {
   return (corpusId

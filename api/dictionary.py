@@ -162,18 +162,10 @@ class DictionaryReader:
             "occurrences": variants.total(),
             "variant_count": len(variants),
         }
-        glosses = self._glosses(key, entry)
-        for row in self.connection.execute(
-            "SELECT e.text, e.xml_lang FROM headword_definitions e "
-            f"WHERE e.headword = ? AND (? IS NULL OR e.xml_lang = ?){self.scoped} "
-            "ORDER BY e.sense, e.scope, e.xml_lang",
-            (key, self.language, self.language),
-        ):
-            entry.meanings[row["text"], row["xml_lang"]] = None
-        glosses = [gloss for gloss in glosses if gloss not in entry.meanings]
-        meanings = list(entry.meanings)
-        meanings[_GLOSS_POSITION:_GLOSS_POSITION] = glosses[:_GLOSS_COUNT]
-        entry.meanings = dict.fromkeys([*meanings, *glosses[_GLOSS_COUNT:]])
+        self._add_meanings(key, entry, self.language)
+        if not entry.meanings and self.match.direction == "formosan":
+            # Most words have meanings in Chinese only, so an English reader still sees those.
+            self._add_meanings(key, entry, None)
         spoken: Counter[str] = Counter()
         for row in self.connection.execute(
             "SELECT e.text, e.occurrences FROM headword_pronunciations e "
@@ -196,7 +188,21 @@ class DictionaryReader:
                 )
         return entry
 
-    def _glosses(self, key: int, entry: _Entry) -> list[tuple[str, str]]:
+    def _add_meanings(self, key: int, entry: _Entry, language: str | None) -> None:
+        glosses = self._glosses(key, entry, language)
+        for row in self.connection.execute(
+            "SELECT e.text, e.xml_lang FROM headword_definitions e "
+            f"WHERE e.headword = ? AND (? IS NULL OR e.xml_lang = ?){self.scoped} "
+            "ORDER BY e.sense, e.scope, e.xml_lang",
+            (key, language, language),
+        ):
+            entry.meanings[row["text"], row["xml_lang"]] = None
+        glosses = [gloss for gloss in glosses if gloss not in entry.meanings]
+        meanings = list(entry.meanings)
+        meanings[_GLOSS_POSITION:_GLOSS_POSITION] = glosses[:_GLOSS_COUNT]
+        entry.meanings = dict.fromkeys([*meanings, *glosses[_GLOSS_COUNT:]])
+
+    def _glosses(self, key: int, entry: _Entry, language: str | None) -> list[tuple[str, str]]:
         """Put matching translations first and return the other W and M glosses in order."""
         reverse = self.match.direction == "translation"
         texts: dict[tuple[str, str], str] = {}
@@ -205,7 +211,7 @@ class DictionaryReader:
         for row in self.connection.execute(
             f"SELECT e.*, {holds_needle('e.value')} AS hit FROM headword_glosses e "
             f"WHERE e.headword = ? AND (? IS NULL OR e.xml_lang = ?){self.scoped}",
-            (self.match.needle, key, self.language, self.language),
+            (self.match.needle, key, language, language),
         ):
             gloss = (row["value"], row["xml_lang"])
             texts.setdefault(gloss, row["text"])
@@ -228,12 +234,13 @@ class DictionaryReader:
     def _summarize(self, entry: _Entry, examples: Mapping[int, dict[str, Any]]) -> dict[str, Any]:
         shown = [examples[key] for key in entry.examples]
         # Without any meaning, show the translations of the first sentences with the word.
-        meanings = entry.meanings or {
+        sentences = {
             (item["text"], item["xml_lang"]): None
             for example in shown
             for item in example["translations"]
-            if self.language in (None, item["xml_lang"])
         }
+        preferred = {meaning: None for meaning in sentences if meaning[1] == self.language}
+        meanings = entry.meanings or preferred or sentences
         truncated = len(entry.sentences) > EXAMPLE_LIMIT or any(
             example["summary_truncated"] for example in shown
         )

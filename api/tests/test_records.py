@@ -111,6 +111,9 @@ def test_headword_definitions_survive_frequent_earlier_sentences(settings, publi
         assert [meaning["text"] for meaning in scoped["items"][0]["meanings"]] == ["hand", "五"]
         chinese = client.get(url, params={**query, "translation_language": "zho"}).json()
         assert chinese["items"][0]["meanings"][0] == {"text": "五", "xml_lang": "zho"}
+        # Nothing is in French, so the entry shows what it has and says in which language.
+        french = client.get(url, params={**query, "translation_language": "fra"}).json()
+        assert french["items"][0]["meanings"] == item["meanings"]
 
 
 def test_exact_matches_lead_and_common_words_come_first(settings, public_repo, tmp_path):
