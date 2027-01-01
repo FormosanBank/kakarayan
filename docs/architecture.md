@@ -132,6 +132,8 @@ does not build a browser search engine or a second source projection.
 ## External services
 
 - GitHub Pages serves the application and static metadata.
+  The build writes one HTML file and sitemap entry for each page, language, and corpus listed in
+  `site/src/pageInfo.ts` and the catalogues, because Pages answers 404 for any other address.
 - GitHub Releases serves immutable prepared downloads and the compressed query read model.
 - The Tokyo Lightsail Docker deployment serves the query API.
 - Hugging Face model services provide optional MT and ASR.

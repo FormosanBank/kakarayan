@@ -33,6 +33,11 @@ def test_release_and_site_verification(public_repo: Path, tmp_path: Path) -> Non
         "sw.js",
     ):
         (site / name).write_text(name, encoding="utf-8")
+    address = "<loc>https://formosanbank.github.io/kakarayan/{}</loc>"
+    (site / "sitemap.xml").write_text(address.format("") + address.format("learn"))
+    with pytest.raises(VerificationError, match="page without a file: learn"):
+        verify_site(site, total_limit=1_000_000, file_limit=1_000_000)
+    (site / "learn.html").write_text("learn")
     result = verify_site(site, total_limit=1_000_000, file_limit=1_000_000)
     assert result["files"] > 4
 

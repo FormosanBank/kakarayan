@@ -283,6 +283,22 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   await expectAccessible(page);
 });
 
+test("each page has its own file with its own title and address", async ({page}) => {
+  for (const [path, title] of [["learn", "Learn"], ["languages/lang_amis", "Amis"]] as const) {
+    const html = await readFile(`dist/${path}.html`, "utf8");
+    expect(html).toContain(`<title>${title} | Kakarayan</title>`);
+    expect(html).toContain(`<link rel="canonical" href="https://formosanbank.github.io/kakarayan/${path}" />`);
+    expect(html).toContain('content="index,follow,noai,noimageai"');
+    const missing: string[] = [];
+    page.on("response", (response) => { if (response.status() >= 400) missing.push(response.url()); });
+    await page.goto(path);
+    await expect(page).toHaveTitle(`${title} | Kakarayan`);
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/kakarayan/icon.svg");
+    expect(missing).toEqual([]);
+  }
+  expect(await readFile("dist/lookup.html", "utf8")).toContain('content="noindex,follow,noai,noimageai"');
+});
+
 test("the GitHub Pages fallback restores a clean deep link", async ({page}) => {
   const fallback = await readFile("dist/404.html", "utf8");
   let servedFallback = false;

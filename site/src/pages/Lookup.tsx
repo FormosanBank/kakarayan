@@ -8,7 +8,7 @@ import {useSearchParams} from "../routing";
 import type {AppData} from "../types";
 
 export function Lookup({data}: {data: AppData}) {
-  const {tx} = useI18n();
+  const {t} = useI18n();
   const [params, setParams] = useSearchParams();
   const requestedKind = params.get("type");
   const draftRef = useRef("");
@@ -26,7 +26,7 @@ export function Lookup({data}: {data: AppData}) {
 
   return (
     <div className="page-wrap lookup-page">
-      <PageIntro title={tx("Dictionary and sentences", "單詞釋義與語境例句")} />
+      <PageIntro title={t("lookup.title")} />
       <LookupKindToggle kind={kind} onChange={selectKind} />
       <div id="lookup-results">
         <SearchTool key={kind} data={data} kind={kind} draftRef={draftRef} />

@@ -8,7 +8,7 @@ import {useSearchParams} from "../routing";
 import type {AppData} from "../types";
 
 export function Guide({data}: {data: AppData}) {
-  const {locale, tx} = useI18n();
+  const {locale, t, tx} = useI18n();
   const [params] = useSearchParams();
   const selectedCorpusId = params.get("corpus") ?? "";
   const selectedCorpus = data.corpora.find(
@@ -34,7 +34,7 @@ export function Guide({data}: {data: AppData}) {
 
   return (
     <div className="page-wrap guide-page">
-      <PageIntro title={tx("Docs", "文件")} />
+      <PageIntro title={t("docs.title")} />
       <section className="guide-browser" aria-labelledby="guide-reader-title">
         <header className="guide-browser__bar">
           <h2 id="guide-reader-title">{selectedLabel}</h2>
