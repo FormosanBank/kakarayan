@@ -713,15 +713,14 @@ test("research preview, finite recipe, export, and summaries share the API", asy
   await page.getByRole("button", {name: "Download dataset"}).click();
   expect((await exportDownload).suggestedFilename()).toMatch(/\.zip$/u);
 
-  await page.getByRole("tab", {name: "Linguistic summaries"}).click();
   let releaseSummary = () => undefined;
   const summaryGate = new Promise<void>((resolve) => { releaseSummary = resolve; });
   await page.route(/\/summaries\?/u, async (route) => {
     await summaryGate;
     await route.continue();
   });
-  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption("");
-  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption({label: "Amis"});
+  // The summary starts with the language chosen in the builder.
+  await page.getByRole("tab", {name: "Linguistic summaries"}).click();
   await expect(page.locator(".summaries .loading-state--table")).toContainText("Loading corpus summary");
   releaseSummary();
   const summaryTable = page.locator(".summary-table");
