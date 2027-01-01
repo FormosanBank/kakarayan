@@ -217,7 +217,7 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   await page.goto("lookup?type=dictionary");
   await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
   await page.getByText("Search options", {exact: true}).click();
-  await expect(page.getByRole("radio", {name: "Normalized exact"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Exact"})).toBeChecked();
   await page.locator(".search-form__query input").fill("lima");
   const dictionaryResponse = page.waitForResponse(/\/dictionary\?/u);
   await page.getByRole("button", {name: "Search", exact: true}).click();
@@ -253,7 +253,7 @@ test("production lookup and finite dataset routes respond", {tag: "@production-s
   await expect(page.locator(".result-card--summary").filter({hasText: fragmentTranslation}))
     .toBeVisible();
 
-  await page.getByText("Normalized exact", {exact: true}).click();
+  await page.getByText("Exact", {exact: true}).click();
   await page.locator(".search-form__query input").fill(exactTranslation);
   const exactTranslationResponse = page.waitForResponse(/\/concordance\?/u);
   await page.getByRole("button", {name: "Search", exact: true}).click();
@@ -376,7 +376,7 @@ test("sentence and reverse dictionary lookup use summaries then on-demand detail
   const reverseSummary = page.locator(".result-card--summary").first();
   await expect(reverseSummary.locator(".translation-text mark")).toHaveText("fictional");
 
-  await page.getByText("Normalized exact", {exact: true}).click();
+  await page.getByText("Exact", {exact: true}).click();
   await page.locator(".search-form__query input").fill("five.word");
   await page.getByRole("button", {name: "Search", exact: true}).click();
   const tierMatch = page.locator(".result-card--summary").first();

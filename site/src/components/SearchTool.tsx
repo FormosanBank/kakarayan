@@ -7,6 +7,7 @@ import {rememberLanguage, startingLanguage} from "../preferredLanguage";
 import {useSearchParams} from "../routing";
 import {cardFromDictionaryEntry, cardFromRecord, deckErrorMessage, saveCard} from "../study";
 import {availableTranslation, translationCounts, translationLanguageName} from "../translationLanguages";
+import {MATCH_MODES} from "../types";
 import type {
   AppData,
   DictionaryEntry,
@@ -25,7 +26,6 @@ import {LinkedRecord, SearchResultCard} from "./SearchResultCard";
 export type LookupKind = "dictionary" | "sentences";
 // Matches the query box limit, so a shared link cannot preload a longer query.
 const MAX_QUERY_LENGTH = 2048;
-const MATCH_MODES: MatchMode[] = ["exact", "prefix", "contains"];
 const REQUIREMENTS: TierRequirement[] = [
   "translation",
   "audio",
