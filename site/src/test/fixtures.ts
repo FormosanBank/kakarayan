@@ -11,14 +11,15 @@ export function appFixture(): AppData {
     },
     languages: [
       {id: "lang_amis", name: "Amis", iso639_3: "ami", names: {en: "Amis", "zh-Hant": "阿美語", autonym: ""},
-        capabilities: [], dialects: ["Coastal"], counts: {sentences: 2}},
+        capabilities: [], dialects: ["Coastal"], translation_languages: {eng: 2, zho: 1}, counts: {sentences: 2}},
       {id: "lang_atayal", name: "Atayal", iso639_3: "tay", names: {en: "Atayal", "zh-Hant": "泰雅語", autonym: ""},
-        capabilities: [], dialects: [], counts: {sentences: 3}},
+        capabilities: [], dialects: [], translation_languages: {eng: 3}, counts: {sentences: 3}},
     ],
     corpora: [{id: "corpus_fixture", name: "Fixture", source_path: "Corpora/Fixture",
       languages: ["lang_amis", "lang_atayal"], rights_id: "rights_fixture", citation: "Synthetic fixture",
       bibtex_citation: "", source: "", copyright: "", counts: {sentences: 5},
       language_counts: {lang_amis: {sentences: 2}, lang_atayal: {sentences: 3}},
+      translation_languages: {lang_amis: {eng: 2, zho: 1}, lang_atayal: {eng: 3}},
       metadata_variants: {citation: 1, bibtex_citation: 0, source: 0, copyright: 0},
     }],
     rights: {schema_version: "1.0.0", entries: [], central_terms: {

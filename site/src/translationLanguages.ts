@@ -1,4 +1,5 @@
 import type {Locale} from "./i18n";
+import type {AppData, TranslationCounts} from "./types";
 
 const names: Record<string, [string, string]> = {
   cmn: ["Mandarin Chinese", "華語"],
@@ -17,4 +18,18 @@ const names: Record<string, [string, string]> = {
 export function translationLanguageName(xmlLang: string, locale: Locale): string {
   const values = names[xmlLang.toLocaleLowerCase()];
   return values?.[locale === "zh-Hant" ? 1 : 0] ?? xmlLang.toLocaleUpperCase();
+}
+
+/** Count translated sentences by language in one Formosan language and optional corpus. */
+export function translationCounts(data: AppData, languageId: string, corpusId: string): TranslationCounts {
+  return (corpusId
+    ? data.corpora.find((corpus) => corpus.id === corpusId)?.translation_languages[languageId]
+    : data.languages.find((language) => language.id === languageId)?.translation_languages) ?? {};
+}
+
+/** Keep the chosen translation language when the scope has it, or use the closest default. */
+export function availableTranslation(counts: TranslationCounts, chosen: string, locale: Locale): string {
+  if (chosen in counts) return chosen;
+  const preferred = locale === "zh-Hant" ? "zho" : "eng";
+  return preferred in counts ? preferred : Object.keys(counts)[0] ?? "";
 }

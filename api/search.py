@@ -14,6 +14,9 @@ _EDGE_PUNCTUATION = "".join(
         "…—–“”‘’„‚«»「」『』，。！？、；：（）〈〉《》【】",
     ]
 )
+# Marks around a word in running text. Affix, clitic, and reconstruction marks such as
+# "-an", "=ku", "<um>", and "*" are part of how a linguist writes the form.
+_SENTENCE_PUNCTUATION = ' \t\n\r.,;:!?^"()[]…“”„«»「」『』，。！？、；：（）〈〉《》【】'
 _WINDOW_CHARS = 2048
 
 
@@ -22,6 +25,11 @@ def normalize_surface(value: str | None) -> str:
     if not value:
         return ""
     return unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION).casefold()
+
+
+def spelling(value: str) -> str:
+    """Return a word as written, without the sentence punctuation next to it."""
+    return value.strip(_SENTENCE_PUNCTUATION) or value
 
 
 def normalize_text(value: str | None) -> str:

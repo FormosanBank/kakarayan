@@ -39,6 +39,9 @@ export interface ApiEnvelope<T> {
   data: T;
 }
 
+/** Translated sentences by xml:lang. */
+export type TranslationCounts = Record<string, number>;
+
 export interface Language {
   id: string;
   name: string;
@@ -46,6 +49,7 @@ export interface Language {
   names: {"en": string; "zh-Hant": string; autonym: string};
   capabilities: string[];
   dialects: string[];
+  translation_languages: TranslationCounts;
   counts: Counts;
 }
 
@@ -60,6 +64,7 @@ export interface Corpus {
   source: string;
   copyright: string;
   language_counts: Record<string, Counts>;
+  translation_languages: Record<string, TranslationCounts>;
   metadata_variants: Record<"citation" | "bibtex_citation" | "source" | "copyright", number>;
   counts: Counts;
 }

@@ -1,5 +1,5 @@
 import contract from "../../api/contract.json";
-import * as validate from "../node_modules/.cache/kakarayan-contracts/validators.cjs";
+import * as validate from "../node_modules/.cache/kakarayan-contracts/validators.js";
 import type {
   DictionaryEntry,
   MatchMode,
@@ -230,21 +230,6 @@ export function sentenceDetail(
   signal?: AbortSignal,
 ): Promise<SearchRecord> {
   return request(releasePath(releaseId, `sentences/${encodeURIComponent(sentenceId)}`), validate.SearchRecord, signal);
-}
-
-export function translationLanguages(
-  releaseId: string,
-  languageId: string,
-  corpusId: string,
-  signal?: AbortSignal,
-): Promise<Array<{xml_lang: string; records: number}>> {
-  const parameters = new URLSearchParams({language_id: languageId});
-  if (corpusId) parameters.set("corpus_id", corpusId);
-  return request(
-    `${releasePath(releaseId, "translation-languages")}?${parameters}`,
-    validate.TranslationLanguages,
-    signal,
-  );
 }
 
 export function summaries(

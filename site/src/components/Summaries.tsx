@@ -110,7 +110,7 @@ export function Summaries({data, active = true}: {data: AppData; active?: boolea
           </label>
         </div>
         <div className="button-row">
-          <button className="button button--primary" disabled={!languageId || busy || !data.query.available} onClick={() => void run()}>
+          <button className="button button--primary" disabled={!languageId || busy || Boolean(data.query.error)} onClick={() => void run()}>
             {busy ? tx("Computing…", "計算中…") : tx("Compute summaries", "計算摘要")}
           </button>
           {busy && (

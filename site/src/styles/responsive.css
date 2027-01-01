@@ -296,7 +296,7 @@
   }
 
   .dictionary-entry__meaning,
-  .dictionary-entry__details,
+  .dictionary-entry__spellings,
   .tier-pair {
     grid-template-columns: 1fr;
   }
@@ -307,8 +307,13 @@
     grid-template-columns: 1fr;
   }
 
-  .dictionary-entry footer {
-    flex-direction: column;
+  .dictionary-entry__meaning,
+  .dictionary-entry__spellings {
+    gap: 6px;
+  }
+
+  .dictionary-entry__corpora {
+    margin-left: 0;
   }
 
   .record-provenance > div {

@@ -4,7 +4,6 @@ import {
   datasetPreview,
   datasetUrl,
   preflightExport,
-  translationLanguages,
   type DatasetPreviewResult,
 } from "../apiClient";
 import {apiErrorMessage} from "../apiErrors";
@@ -20,7 +19,7 @@ import {
 import {createDatasetRecipe, datasetScopeFromUrl, datasetScopeToUrl, type DatasetFormat} from "../datasetRecipe";
 import {useI18n} from "../i18n";
 import {Link, useSearchParams} from "../routing";
-import {translationLanguageName} from "../translationLanguages";
+import {availableTranslation, translationCounts, translationLanguageName} from "../translationLanguages";
 import type {AppData, MatchMode, SearchDirection} from "../types";
 import {DatasetPreview} from "./DatasetPreview";
 import {Tabs} from "./Tabs";
@@ -64,11 +63,12 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
   const [corpusId, setCorpusId] = useState(urlScope.corpusId);
   const [dialect, setDialect] = useState(urlScope.dialect);
   const [query, setQuery] = useState(urlScope.query);
-  const [direction, setDirection] = useState<SearchDirection>(urlScope.direction);
-  const [translationLanguage, setTranslationLanguage] = useState(urlScope.translationLanguage);
-  const [translationOptions, setTranslationOptions] = useState<
-    Array<{xml_lang: string; records: number}>
-  >([]);
+  const [chosenDirection, setDirection] = useState<SearchDirection>(urlScope.direction);
+  const [chosenTranslation, setTranslationLanguage] = useState(urlScope.translationLanguage);
+  const translations = useMemo(() => translationCounts(data, languageId, corpusId), [data, languageId, corpusId]);
+  const translationOptions = Object.entries(translations);
+  const translationLanguage = availableTranslation(translations, chosenTranslation, locale);
+  const direction = translationOptions.length ? chosenDirection : "formosan";
   const [match, setMatch] = useState<MatchMode>(urlScope.match);
   const [levels, setLevels] = useState<DatasetLevel[]>(urlScope.recordLevels);
   const [activeColumnLevel, setActiveColumnLevel] = useState<DatasetLevel>("sentence");
@@ -91,8 +91,6 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
   const previewTimer = useRef<number | null>(null);
   const previewSnapshot = useRef(previewState);
   const retryLevels = useRef<DatasetLevel[] | null>(null);
-  const [facetError, setFacetError] = useState("");
-  const [facetAttempt, setFacetAttempt] = useState(0);
   useEffect(() => {
     currentParams.current = urlParams;
     const key = datasetScopeToUrl(urlScope).toString();
@@ -127,9 +125,6 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
   );
   const selectedLanguage = data.languages.find((item) => item.id === languageId);
   const selectedTranslationLanguage = translationLanguageName(translationLanguage, locale);
-  const translationSearchReady = direction === "formosan" || translationOptions.some(
-    (option) => option.xml_lang === translationLanguage,
-  );
   const queryLabel = !languageId
     ? tx("Word or phrase", "單詞或片語")
     : direction === "formosan"
@@ -181,7 +176,7 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
     completeFields,
   ]);
   const canPreview = Boolean(
-    active && languageId && selectionReady && translationSearchReady && !facetError && data.query.available,
+    active && languageId && selectionReady && !data.query.error,
   );
   const previewIsCurrent = previewState.signature === previewSignature;
   const exportSignature = `${previewSignature}|${format}`;
@@ -215,34 +210,6 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
     for (const field of selectedFields) values.append("field", field);
     return values;
   }, [corpusId, dialect, direction, completeFields, languageId, match, query, translationLanguage]);
-
-  useEffect(() => {
-    if (!languageId || !data.query.available) return;
-    const controller = new AbortController();
-    translationLanguages(data.meta.release_id, languageId, corpusId, controller.signal).then(
-      (options) => {
-        if (controller.signal.aborted) return;
-        setError("");
-        setFacetError("");
-        setTranslationOptions(options);
-        setTranslationLanguage((current) => {
-          if (options.some((option) => option.xml_lang === current)) return current;
-          const preferred = locale === "zh-Hant" ? "zho" : "eng";
-          return options.some((option) => option.xml_lang === preferred)
-            ? preferred
-            : (options[0]?.xml_lang ?? "");
-        });
-        if (options.length === 0) {
-          setDirection((current) => current === "translation" ? "formosan" : current);
-        }
-      },
-      (cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setFacetError(apiErrorMessage(cause, tx));
-      },
-    );
-    return () => controller.abort();
-  }, [corpusId, data.meta.release_id, data.query.available, languageId, locale, facetAttempt, tx]);
 
   useEffect(() => {
     previewSnapshot.current = previewState;
@@ -373,7 +340,7 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
   }
 
   async function exportDataset() {
-    if (!languageId || !selectionReady || !translationSearchReady || exportBlocked) return;
+    if (!languageId || !selectionReady || exportBlocked) return;
     setError("");
     let route: "export" | "export-package" = "export";
     let values: URLSearchParams;
@@ -457,8 +424,8 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
         <div className="builder__controls">
           <h2>{tx("Build a dataset", "建立資料集")}</h2>
           <div className="form-grid">
-            <label className="field">{tx("Formosan language", "臺灣南島語")}<select value={languageId} onChange={(event) => { setLanguageId(event.target.value); setCorpusId(""); setDialect(""); setTranslationOptions([]); }}><option value="">{tx("Choose…", "請選擇…")}</option>{data.languages.map((language) => <option key={language.id} value={language.id}>{languageName(language)}</option>)}</select></label>
-            <label className="field">{tx("Corpus", "語料庫")}<select value={corpusId} disabled={!languageId} onChange={(event) => { setCorpusId(event.target.value); setTranslationOptions([]); }}><option value="">{tx("All compatible corpora", "所有相容語料庫")}</option>{corpora.map((corpus) => <option key={corpus.id} value={corpus.id}>{corpus.name}</option>)}</select></label>
+            <label className="field">{tx("Formosan language", "臺灣南島語")}<select value={languageId} onChange={(event) => { setLanguageId(event.target.value); setCorpusId(""); setDialect(""); }}><option value="">{tx("Choose…", "請選擇…")}</option>{data.languages.map((language) => <option key={language.id} value={language.id}>{languageName(language)}</option>)}</select></label>
+            <label className="field">{tx("Corpus", "語料庫")}<select value={corpusId} disabled={!languageId} onChange={(event) => { setCorpusId(event.target.value); }}><option value="">{tx("All compatible corpora", "所有相容語料庫")}</option>{corpora.map((corpus) => <option key={corpus.id} value={corpus.id}>{corpus.name}</option>)}</select></label>
             <label className="field">{tx("Dialect", "方言")}<select value={dialect} disabled={!languageId} onChange={(event) => setDialect(event.target.value)}><option value="">{tx("All dialects", "所有方言")}</option>{selectedLanguage?.dialects.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             <fieldset className="search-intent builder__search-intent" disabled={!languageId}>
               <legend>{tx("Search within", "搜尋範圍")}</legend>
@@ -481,13 +448,9 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
                   value={translationLanguage}
                   onChange={(event) => setTranslationLanguage(event.target.value)}
                 >
-                  {translationOptions.length === 0 && <option value="">{tx("Loading…", "載入中…")}</option>}
-                  {translationLanguage && !translationOptions.some(
-                    (option) => option.xml_lang === translationLanguage,
-                  ) && <option value={translationLanguage}>{selectedTranslationLanguage}</option>}
-                  {translationOptions.map((option) => (
-                    <option key={option.xml_lang} value={option.xml_lang}>
-                      {translationLanguageName(option.xml_lang, locale)} ({number(option.records)})
+                  {translationOptions.map(([xmlLang, records]) => (
+                    <option key={xmlLang} value={xmlLang}>
+                      {translationLanguageName(xmlLang, locale)} ({number(records)})
                     </option>
                   ))}
                 </select>
@@ -585,7 +548,7 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
           <button
             aria-busy={previewBusy || exportState === "checking"}
             className="button button--primary"
-            disabled={!languageId || !selectionReady || exportBlocked || !data.query.available || previewBusy || !previewComplete || exportState === "checking"}
+            disabled={!languageId || !selectionReady || exportBlocked || Boolean(data.query.error) || previewBusy || !previewComplete || exportState === "checking"}
             onClick={exportDataset}
           >
             {exportState === "checking" ? tx("Checking…", "檢查中…") : previewBusy ? tx("Calculating…", "計算中…") : tx("Download dataset", "下載資料集")}
@@ -602,14 +565,12 @@ export function DatasetBuilder({data, active = true}: {data: AppData; active?: b
               {tx("Retry preview", "重試預覽")}
             </button>
           )}
-          <button className="button button--quiet" disabled={!languageId || !selectionReady || !translationSearchReady} onClick={downloadRecipe}>{tx("Download recipe", "下載操作配方")}</button>
+          <button className="button button--quiet" disabled={!languageId || !selectionReady} onClick={downloadRecipe}>{tx("Download recipe", "下載操作配方")}</button>
           {exportBlocked && <p className="callout callout--warning">{tx("This scope includes data without reviewed redistribution permission.", "此範圍包含尚未審查再散布權限的資料。")}</p>}
           <Link to="/downloads">{tx("Prepared full datasets", "預備完整資料集")}</Link>
         </aside>
       </div>
       {error && <p className="callout callout--error">{error}</p>}
-      {facetError && <div className="callout callout--error" role="alert">{tx("Translation languages could not be loaded.", "無法載入翻譯語言。")}
-        <button onClick={() => setFacetAttempt((value) => value + 1)}>{tx("Retry", "重試")}</button></div>}
       {previewIsCurrent && previewState.status === "cancelled" && <p role="status">{tx("Preview cancelled", "已取消預覽")}</p>}
       <DatasetPreview
         errors={previewErrors}

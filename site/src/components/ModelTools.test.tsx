@@ -21,7 +21,7 @@ const language: Language = {
   iso639_3: "ami",
   names: {en: "Amis", "zh-Hant": "阿美語", autonym: "Pangcah"},
   capabilities: [],
-  dialects: ["Coastal"],
+  dialects: ["Coastal"], translation_languages: {},
   counts: {},
 };
 

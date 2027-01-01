@@ -48,8 +48,9 @@ function readLocation(): LocationValue {
   };
 }
 
-function pushRoute(href: string): void {
-  window.history.pushState(null, "", href);
+function pushRoute(href: string, replace = false): void {
+  if (replace) window.history.replaceState(null, "", href);
+  else window.history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate", {state: window.history.state}));
 }
 
@@ -151,7 +152,7 @@ export function NavLink({to, className, children, ...props}: LinkProps) {
 
 export function useSearchParams(): [
   URLSearchParams,
-  (value: Record<string, string> | URLSearchParams) => boolean,
+  (value: Record<string, string> | URLSearchParams, options?: {replace?: boolean}) => boolean,
 ] {
   const location = useContext(LocationContext);
   const guard = useContext(NavigationGuardContext);
@@ -159,12 +160,15 @@ export function useSearchParams(): [
     () => new URLSearchParams(location.search),
     [location.search],
   );
-  const setSearch = useCallback((value: Record<string, string> | URLSearchParams) => {
+  const setSearch = useCallback((
+    value: Record<string, string> | URLSearchParams,
+    {replace = false}: {replace?: boolean} = {},
+  ) => {
     const next = new URLSearchParams(value);
     const href = routeHref(`${location.path}${next.size ? `?${next}` : ""}`);
     if (currentBrowserUrl() === href) return true;
     if (!guard.request(true)) return false;
-    pushRoute(href);
+    pushRoute(href, replace);
     return true;
   }, [guard, location.path]);
   return [search, setSearch];

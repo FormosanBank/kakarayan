@@ -88,13 +88,13 @@ jobs:
           KAKARAYAN_HOSTNAME: http://localhost
           KAKARAYAN_CORS_ORIGINS: https://formosanbank.github.io
           KAKARAYAN_API_IMAGE: kakarayan-api:${{ github.sha }}
-          KAKARAYAN_REQUESTS_PER_MINUTE: 60000
-          KAKARAYAN_REQUEST_BURST: 60000
+          COMPOSE_FILE: compose.yaml:unlimited.yaml
         run: |
           uv run python -m api.prepare_release \
             --manifest build/container-fixture/release-manifest.json \
             --data-root deploy/lightsail/data
           cd deploy/lightsail
+          printf 'services: {api: {environment: {KAKARAYAN_REQUESTS_PER_MINUTE: 60000, KAKARAYAN_REQUEST_BURST: 60000}}}\n' > unlimited.yaml
           sudo chown -R 10001:10001 data
           trap 'docker compose logs api caddy | tail -40; docker compose down; sudo rm -r data' EXIT
           docker compose up -d --wait api caddy

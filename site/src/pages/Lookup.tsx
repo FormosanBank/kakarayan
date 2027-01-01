@@ -1,3 +1,5 @@
+import {useRef} from "react";
+
 import {PageIntro} from "../components/Layout";
 import {LookupKindToggle} from "../components/LookupKindToggle";
 import {SearchTool, type LookupKind} from "../components/SearchTool";
@@ -9,6 +11,7 @@ export function Lookup({data}: {data: AppData}) {
   const {tx} = useI18n();
   const [params, setParams] = useSearchParams();
   const requestedKind = params.get("type");
+  const draftRef = useRef("");
   const kind: LookupKind = requestedKind === "sentences" ? "sentences" : "dictionary";
 
   function selectKind(nextKind: LookupKind) {
@@ -17,6 +20,7 @@ export function Lookup({data}: {data: AppData}) {
     nextParams.set("type", nextKind);
     nextParams.delete("mode");
     nextParams.delete("record");
+    if (draftRef.current.trim()) nextParams.set("q", draftRef.current.trim());
     setParams(nextParams);
   }
 
@@ -25,7 +29,7 @@ export function Lookup({data}: {data: AppData}) {
       <PageIntro title={tx("Dictionary and sentences", "單詞釋義與語境例句")} />
       <LookupKindToggle kind={kind} onChange={selectKind} />
       <div id="lookup-results">
-        <SearchTool key={kind} data={data} kind={kind} />
+        <SearchTool key={kind} data={data} kind={kind} draftRef={draftRef} />
       </div>
     </div>
   );

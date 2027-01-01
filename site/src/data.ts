@@ -2,7 +2,6 @@ import {createContext, useCallback, useEffect, useState, type Dispatch, type Set
 
 import {apiBaseUrl, checkApiRelease, OutdatedReleaseError, RELEASE_RETIRED_EVENT} from "./apiClient";
 import contract from "../../api/contract.json";
-import {StaticEnvelope} from "../node_modules/.cache/kakarayan-contracts/validators.cjs";
 import type {AppData, ApiEnvelope, Corpus, Language, Meta, OptionalResource, RightsCatalog} from "./types";
 
 const base = import.meta.env.BASE_URL;
@@ -38,11 +37,26 @@ async function json(url: string, signal?: AbortSignal, timeoutMs = 8_000): Promi
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Every deploy validates these files against their schemas. The browser only checks that it
+// received the expected document, because the complete validators outweigh the whole app.
+function isEnvelope<T>(value: unknown, endpoint: string): value is ApiEnvelope<T> {
+  if (!isRecord(value) || value.endpoint !== endpoint || typeof value.release_id !== "string") return false;
+  if (!isRecord(value.source) || typeof value.source.commit !== "string") return false;
+  if (!isRecord(value.kakarayan) || typeof value.kakarayan.commit !== "string") return false;
+  return endpoint === "languages" || endpoint === "corpora"
+    ? Array.isArray(value.data) && value.data.every((item) => isRecord(item) &&
+      typeof item.id === "string" && typeof item.name === "string" && isRecord(item.translation_languages))
+    : isRecord(value.data);
+}
+
 async function apiEnvelope<T>(url: string, signal?: AbortSignal, timeoutMs?: number): Promise<ApiEnvelope<T>> {
   const envelope = await json(url, signal, timeoutMs);
-  const expected = url.split("/").pop()?.replace(/\.json$/u, "");
-  if (!StaticEnvelope<T>(envelope) || envelope.endpoint !== expected ||
-    envelope.read_model_version !== contract.read_model_version) {
+  const expected = url.split("/").pop()?.replace(/\.json$/u, "") ?? "";
+  if (!isEnvelope<T>(envelope, expected) || envelope.read_model_version !== contract.read_model_version) {
     throw new Error(`Invalid static API envelope: ${url}`);
   }
   return envelope;

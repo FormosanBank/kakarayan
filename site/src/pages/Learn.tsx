@@ -1,4 +1,4 @@
-import {useState} from "react";
+import {useRef, useState} from "react";
 
 import {PageIntro} from "../components/Layout";
 import {LookupKindToggle} from "../components/LookupKindToggle";
@@ -42,23 +42,20 @@ export function Learn({data}: {data: AppData}) {
   }
   const requestedLookupKind = params.get("type");
   const lookupKind: LookupKind = requestedLookupKind === "sentences" ? "sentences" : "dictionary";
-  const [pendingSentenceQuery, setPendingSentenceQuery] = useState<string | null>(null);
+  const draftRef = useRef("");
   const [practiceTarget, setPracticeTarget] = useState("");
   const notes = data.content.entries.filter((entry) => entry.target_language_id === languageId &&
     entry.interface_language === locale && (!dialect || !entry.dialects.length || entry.dialects.includes(dialect)));
   function changeLanguage(nextId: string) {
-    if (!updateScope({language: nextId, dialect: "", corpus: ""})) return;
-    setPendingSentenceQuery(null);
+    updateScope({language: nextId, dialect: "", corpus: "", q: ""});
   }
 
   function selectLookupKind(nextKind: LookupKind) {
-    setPendingSentenceQuery(null);
-    updateScope({type: nextKind, mode: ""});
+    updateScope({type: nextKind, mode: "", q: draftRef.current.trim()});
   }
 
   function viewSentences(entry: DictionaryEntry) {
-    if (!updateScope({language: entry.language_id, type: "sentences", tool: "lookup", direction: "formosan", q: entry.headword, mode: "contains"})) return;
-    setPendingSentenceQuery(entry.headword);
+    updateScope({language: entry.language_id, type: "sentences", tool: "lookup", direction: "formosan", q: entry.headword, mode: "contains"});
   }
 
   function practice(record: SearchRecord) {
@@ -106,16 +103,15 @@ export function Learn({data}: {data: AppData}) {
             <LookupKindToggle kind={lookupKind} onChange={selectLookupKind} />
             <div id="lookup-results">
               <SearchTool
-                key={`${lookupKind}-${languageId}-${dialect}-${pendingSentenceQuery ?? ""}`}
+                key={`${lookupKind}-${languageId}-${dialect}`}
                 data={data}
                 kind={lookupKind}
                 learner
-                autoSearch={pendingSentenceQuery !== null}
+                draftRef={draftRef}
                 selectedLanguageId={languageId}
                 selectedDialect={dialect}
                 onPractice={practice}
                 onViewSentences={viewSentences}
-                {...(pendingSentenceQuery !== null && {initialQuery: pendingSentenceQuery})}
               />
             </div>
           </>

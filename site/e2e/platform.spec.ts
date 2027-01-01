@@ -478,6 +478,31 @@ test("dictionary examples stay in the learning workspace", async ({page}) => {
   await expect(page.locator(".result-card--summary").first()).toBeVisible();
 });
 
+test("links, lookup types, and record links show their results without another click", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=dictionary&q=lima&language=lang_amis");
+  await expect(page.locator(".dictionary-entry").first()).toBeVisible();
+  const preflights: string[] = [];
+  page.on("request", (request) => { if (request.method() === "OPTIONS") preflights.push(request.url()); });
+  await page.getByRole("button", {name: "Sentences", exact: true}).click();
+  await expect(page.locator(".result-card--summary").first()).toBeVisible();
+  await expect(page.locator(".search-form__query input")).toHaveValue("lima");
+  expect(preflights).toEqual([]);
+
+  await page.locator(".result-card--summary").first().getByRole("button", {name: "Open full record"}).click();
+  await page.getByText("Source and record details", {exact: true}).click();
+  const sentence = await page.locator(".result-card .kwic").first().textContent();
+  await page.getByRole("link", {name: "Stable record link"}).click();
+  const linked = page.getByRole("region", {name: "Linked record"});
+  await expect(linked.locator(".kwic")).toHaveText(sentence ?? "");
+  await page.reload();
+  await expect(linked.locator(".kwic")).toHaveText(sentence ?? "");
+  // A new search is no longer about that record.
+  await page.locator(".search-form__query input").fill("waco");
+  await page.getByRole("button", {name: "Search", exact: true}).click();
+  await expect(linked).toHaveCount(0);
+});
+
 test("lookup and record requests never leave stale results on screen", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   let holdSearch = false;
@@ -521,7 +546,7 @@ test("lookup and record requests never leave stale results on screen", async ({p
     await route.continue();
   });
   await page.locator(".result-card--summary").first().getByRole("button", {name: "Open full record"}).click();
-  await expect(page.locator(".result-card--summary.loading-state")).toContainText("Loading full record");
+  await expect(page.locator(".result-card--summary .loading-state")).toContainText("Loading full record");
   releaseRecord();
   await expect(page.getByRole("button", {name: "Save to deck"}).first()).toBeVisible();
 });

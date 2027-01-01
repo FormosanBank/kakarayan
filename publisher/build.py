@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -187,6 +187,11 @@ def _build_catalog(
     language_catalog: list[dict[str, object]],
 ) -> dict[str, object]:
     counts = scope_counts(connection)
+    translated: defaultdict[tuple[str, str], dict[str, int]] = defaultdict(dict)
+    for language_id, corpus_id, xml_lang, records in connection.execute(
+        "SELECT * FROM translation_language_cache ORDER BY language_id, corpus_id, xml_lang"
+    ):
+        translated[language_id, corpus_id][xml_lang] = records
 
     def total(corpus_id: str | None = None, language_id: str | None = None) -> dict[str, int]:
         selected = (
@@ -229,12 +234,16 @@ def _build_catalog(
                 "rights_id": rights_by_corpus[name],
                 "counts": total(corpus_id),
                 "language_counts": {language: total(corpus_id, language) for language in languages},
+                "translation_languages": {
+                    language: translated[language, corpus_id] for language in languages
+                },
                 **metadata,
                 "metadata_variants": variants,
             }
         )
     languages = language_catalog
     for language in languages:
+        language["translation_languages"] = translated[str(language["id"]), ""]
         language["counts"] = language_counts = total(language_id=str(language["id"]))
         language["dialects"] = [
             str(row[0])

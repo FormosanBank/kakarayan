@@ -14,7 +14,7 @@ from typing import Any
 
 from api.layout import TIER_SOURCE, TOKEN_SOURCE, TRIGRAM
 from api.lookup import Match, ScopeCatalog, Selection, holds_needle, sentence_summaries
-from api.search import match_snippet
+from api.search import match_snippet, spelling
 
 MEANING_LIMIT = 12
 PRONUNCIATION_LIMIT = 8
@@ -45,7 +45,7 @@ class _Entry:
 
 
 def _by_frequency(counts: Counter[str]) -> list[str]:
-    return sorted(counts, key=lambda value: (-counts[value], value))
+    return sorted(counts, key=lambda value: (-counts[value], len(value), value))
 
 
 class DictionaryReader:
@@ -135,11 +135,11 @@ class DictionaryReader:
             f"WHERE e.headword = ?{self.scoped}",
             (key,),
         ):
-            variants[row["display"]] += row["occurrences"]
+            variants[spelling(row["display"])] += row["occurrences"]
             corpora[self.catalog.corpus_ids[row["scope"]]] += row["occurrences"]
         entry.variants, entry.corpus_ids = _by_frequency(variants), _by_frequency(corpora)
         entry.counts = {
-            "display_form": min(variants),
+            "display_form": entry.variants[0],
             "occurrences": variants.total(),
             "variant_count": len(variants),
         }
@@ -196,12 +196,7 @@ class DictionaryReader:
                 matched.append(row)
         if matched:
             matched.sort(key=lambda row: row["sentence"])
-            displays = {row["display"] for row in matched}
-            entry.counts = {
-                "display_form": min(displays),
-                "occurrences": sum(row["occurrences"] for row in matched),
-                "variant_count": len(displays),
-            }
+            entry.counts["occurrences"] = sum(row["occurrences"] for row in matched)
             for row in matched:
                 value = (row["value"], row["xml_lang"])
                 entry.meanings[texts[value], row["xml_lang"]] = None
