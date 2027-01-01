@@ -173,23 +173,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "url": "https://creativecommons.org/licenses/by-nc/4.0/",
         },
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(configured.cors_origins),
-        allow_credentials=False,
-        allow_methods=["GET"],
-        # Site versions cached before January 2027 still send the client header.
-        allow_headers=["Accept", "If-None-Match", "X-Kakarayan-Client"],
-        expose_headers=[
-            "Retry-After",
-            "X-Kakarayan-Release",
-            "X-RateLimit-Limit",
-            "X-RateLimit-Remaining",
-            "X-RateLimit-Scope",
-            "Server-Timing",
-        ],
-        max_age=86400,
-    )
     app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
 
     @app.exception_handler(ApiError)
@@ -240,14 +223,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "Retry-After": str(decision.retry_after),
                 },
             )
-            origin = request.headers.get("origin")
-            if origin in configured.cors_origins:
-                response.headers["Access-Control-Allow-Origin"] = origin
-                response.headers["Access-Control-Expose-Headers"] = (
-                    "Retry-After, X-Kakarayan-Release, X-RateLimit-Limit, "
-                    "X-RateLimit-Remaining, X-RateLimit-Scope, Server-Timing"
-                )
-                response.headers.add_vary_header("Origin")
         else:
             try:
                 response = await call_next(request)
@@ -275,6 +250,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["Server-Timing"] = f"app;dur={duration_ms}"
         return response
 
+    # Added after the request record, so refusals above carry the same headers as answers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(configured.cors_origins),
+        allow_credentials=False,
+        allow_methods=["GET"],
+        # Site versions cached before January 2027 still send the client header.
+        allow_headers=["Accept", "If-None-Match", "X-Kakarayan-Client"],
+        expose_headers=[
+            "Retry-After",
+            "X-Kakarayan-Release",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Scope",
+            "Server-Timing",
+        ],
+        max_age=86400,
+    )
     app.add_middleware(RequestTelemetry)
 
     def store(request: Request) -> CorpusStore:
