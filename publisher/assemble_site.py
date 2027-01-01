@@ -11,7 +11,7 @@ from typing import Any, cast
 from jsonschema.exceptions import ValidationError
 
 from publisher import PUBLIC_DOWNLOAD_PATHS, SCHEMA_VERSION
-from publisher.build import BuildError, validate_document
+from publisher.documents import BuildError, validate_document
 
 _DOWNLOAD_FIELDS = {
     "path",

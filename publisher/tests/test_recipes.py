@@ -15,7 +15,8 @@ from jsonschema import ValidationError
 
 from api.app import create_app
 from api.config import Settings
-from publisher.build import build_release, validate_document
+from publisher.build import build_release
+from publisher.documents import validate_document
 from publisher.recipes import execute_recipe, load_recipe
 
 

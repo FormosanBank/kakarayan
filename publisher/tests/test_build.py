@@ -18,8 +18,9 @@ from pycldf import Generic
 
 from api.release import open_release
 from publisher import PUBLIC_DOWNLOAD_PATHS
-from publisher.build import BuildError, Source, _release_id, build_release
+from publisher.build import _release_id, build_release
 from publisher.cldf_export import validate_cldf, write_cldf_package
+from publisher.documents import BuildError, Source
 from publisher.format_aligned import write_aligned_package
 from publisher.format_tabular import _sentence_records
 from publisher.verify_release import verify_release
