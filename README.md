@@ -127,7 +127,7 @@ npm --prefix site run test:e2e -- --project=desktop-chromium
 ```
 
 The unfiltered Playwright command runs the wider Chromium, Firefox, WebKit, and mobile
-matrix used by the scheduled check.
+matrix that every pull request runs.
 
 ## Build a public release
 
