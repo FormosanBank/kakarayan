@@ -348,16 +348,20 @@ jobs:
         run: rm -r -- build/formosanbank
 
       # One artifact downloads over one connection, so the large tables travel separately.
+      # Dry runs pack too, so a rehearsal covers everything up to the transfer.
       - name: Pack validated release output
         id: pack
-        if: ${{ !inputs.dry_run }}
         run: |
           sha256sum build/data-release/release-manifest.json \
             | awk '{print "manifest_sha256=" $1}' >> "$GITHUB_OUTPUT"
           cd build/data-release
-          tar --remove-files -cf ../tables.tar prepared/csv-tables.zip prepared/parquet-tables.zip
-          tar --remove-files -cf ../nested.tar prepared/hierarchical-jsonl.zip
-          tar --remove-files -cf ../core.tar .
+          tar -cf ../tables.tar prepared/csv-tables.zip prepared/parquet-tables.zip
+          rm -- prepared/csv-tables.zip prepared/parquet-tables.zip
+          tar -cf ../nested.tar prepared/hierarchical-jsonl.zip
+          rm -- prepared/hierarchical-jsonl.zip
+          tar -cf ../core.tar .
+          cd ..
+          rm -r -- data-release
 
       - name: Transfer the database and small downloads
         if: ${{ !inputs.dry_run }}
@@ -505,7 +509,7 @@ jobs:
             tar -C build/data-release -xf "$part"
             rm -- "$part"
           done
-          echo "$MANIFEST_SHA256  build/data-release/release-manifest.json" | sha256sum --check
+          echo "$MANIFEST_SHA256  build/data-release/release-manifest.json" | sha256sum --check -
 
       - name: Upload, verify, and publish the release
         run: |
