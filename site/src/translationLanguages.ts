@@ -4,15 +4,20 @@ import type {AppData, TranslationCounts} from "./types";
 const names: Record<string, [string, string]> = {
   cmn: ["Mandarin Chinese", "華語"],
   deu: ["German", "德文"],
+  dru: ["Rukai", "魯凱語"],
   eng: ["English", "英文"],
   fra: ["French", "法文"],
   ita: ["Italian", "義大利文"],
   jpn: ["Japanese", "日文"],
   kor: ["Korean", "韓文"],
+  lat: ["Latin", "拉丁文"],
   nld: ["Dutch", "荷蘭文"],
   por: ["Portuguese", "葡萄牙文"],
+  pwn: ["Paiwan", "排灣語"],
+  pyu: ["Puyuma", "卑南語"],
   spa: ["Spanish", "西班牙文"],
   zho: ["Chinese", "中文"],
+  zxx: ["No language", "非語言內容"],
 };
 
 export function translationLanguageName(xmlLang: string, locale: Locale): string {

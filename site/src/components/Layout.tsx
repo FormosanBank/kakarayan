@@ -160,6 +160,8 @@ export function StatusBadge({value}: {value: string}) {
     review_required: tx("review required", "需要審查"),
     denied: tx("denied", "不允許"),
     unknown: tx("unknown", "未知"),
+    reviewed: tx("reviewed", "已審查"),
+    prohibited: tx("prohibited", "禁止"),
   };
   return (
     <span className={`status status--${value.replaceAll("_", "-")}`}>
