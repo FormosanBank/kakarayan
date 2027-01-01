@@ -15,7 +15,8 @@ services:
       KAKARAYAN_DATASET_PREVIEW_TIMEOUT_SECONDS: ${KAKARAYAN_DATASET_PREVIEW_TIMEOUT_SECONDS:-15}
       KAKARAYAN_DATASET_EXPORT_TIMEOUT_SECONDS: ${KAKARAYAN_DATASET_EXPORT_TIMEOUT_SECONDS:-120}
       KAKARAYAN_SQLITE_CACHE_MIB: ${KAKARAYAN_SQLITE_CACHE_MIB:-64}
-      KAKARAYAN_SQLITE_MMAP_MIB: ${KAKARAYAN_SQLITE_MMAP_MIB:-1024}
+      # The most SQLite can map, which covers nearly the whole database.
+      KAKARAYAN_SQLITE_MMAP_MIB: 2048
     volumes:
       - ./data:/data
     ports:
@@ -36,10 +37,10 @@ services:
 
   caddy:
     image: caddy:2.11.4-alpine
-    environment:
-      KAKARAYAN_HOSTNAME: ${KAKARAYAN_HOSTNAME:?set KAKARAYAN_HOSTNAME in .env}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     ports:
@@ -85,6 +86,24 @@ services:
       options:
         max-size: "1m"
         max-file: "2"
+
+# Inline, so that Compose recreates Caddy when this changes.
+configs:
+  caddyfile:
+    content: |
+      ${KAKARAYAN_HOSTNAME:?set KAKARAYAN_HOSTNAME in .env} {
+        encode zstd gzip
+        header {
+          -Server
+          X-Content-Type-Options nosniff
+          Referrer-Policy no-referrer
+        }
+        reverse_proxy api:7860 {
+          # A deploy restarts the API for a few seconds. Requests wait instead of failing.
+          lb_try_duration 20s
+          lb_try_interval 250ms
+        }
+      }
 
 volumes:
   caddy_data:

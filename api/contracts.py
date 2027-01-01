@@ -46,6 +46,8 @@ class Ready(WireModel):
     status: Literal["ready"]
     release_id: str
     read_model_version: int
+    # Every release this service answers for: the current one, then the one before it.
+    releases: list[str]
     image_commit: str | None = None
 
 

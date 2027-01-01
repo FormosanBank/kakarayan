@@ -31,7 +31,7 @@ def _request(base_url: str, path: str, parameters: dict[str, object]) -> tuple[f
         url = f"{url}?{query}"
     request = urllib.request.Request(
         url,
-        headers={"Accept": "application/json", "X-Kakarayan-Client": "benchmark-v1"},
+        headers={"Accept": "application/json"},
     )
     started = time.perf_counter()
     try:

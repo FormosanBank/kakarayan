@@ -82,12 +82,38 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-      - name: Validate the Lightsail service definition
+      # The host's own service definition, with plain HTTP and invented data.
+      - name: Restart the deployed stack without failing a request
+        working-directory: deploy/lightsail
         env:
-          KAKARAYAN_HOSTNAME: 203-0-113-10.sslip.io
+          KAKARAYAN_HOSTNAME: http://localhost
           KAKARAYAN_CORS_ORIGINS: https://formosanbank.github.io
-          KAKARAYAN_API_IMAGE: kakarayan-api:test
-        run: docker compose --file deploy/lightsail/compose.yaml config --quiet
+          KAKARAYAN_API_IMAGE: kakarayan-api:${{ github.sha }}
+          KAKARAYAN_REQUESTS_PER_MINUTE: 60000
+          KAKARAYAN_REQUEST_BURST: 60000
+        run: |
+          uv run python -m api.prepare_release \
+            --manifest ../../build/container-fixture/release-manifest.json --data-root data
+          sudo chown -R 10001:10001 data
+          trap 'docker compose logs api caddy | tail -40; docker compose down; sudo rm -r data' EXIT
+          docker compose up -d --wait api caddy
+          release="$(curl --fail --silent http://localhost/readyz | jq -er .release_id)"
+          query="http://localhost/v1/releases/$release/dictionary?q=lima&language_id=lang_amis"
+          touch probing
+          (
+            count=0
+            while [ -e probing ]; do
+              curl --fail --silent --show-error --max-time 25 --output /dev/null "$query" || exit 1
+              count=$((count + 1))
+            done
+            echo "$count requests answered"
+          ) &
+          probe=$!
+          docker compose up -d --no-deps --force-recreate api
+          docker compose up -d --wait api
+          sleep 2
+          rm probing
+          wait "$probe"
 
   site:
     name: Site, contract journey, and accessibility

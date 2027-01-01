@@ -16,6 +16,16 @@ export const API_READINESS_TIMEOUT_MS = 4_000;
 export const API_INTERACTIVE_TIMEOUT_MS = 6_000;
 export const API_ANALYTICAL_TIMEOUT_MS = 20_000;
 
+/** Sent when the API no longer serves the release this page was built for. */
+export const RELEASE_RETIRED_EVENT = "kakarayan:release-retired";
+
+export class OutdatedReleaseError extends Error {
+  constructor(siteRelease: string, served: string[]) {
+    super(`Release mismatch: site ${siteRelease}, query service ${served.join(", ")}`);
+    this.name = "OutdatedReleaseError";
+  }
+}
+
 export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
@@ -80,8 +90,8 @@ async function request<T>(
   try {
     for (let attempt = 0; ; attempt += 1) {
       const response = await fetch(`${apiBaseUrl}${path}`, {
-        cache: "no-store",
-        headers: {Accept: "application/json", "X-Kakarayan-Client": "web-v1"},
+        // A custom header would add a CORS preflight round trip to every new query.
+        headers: {Accept: "application/json"},
         signal: controller.signal,
       });
       if (response.ok) {
@@ -109,6 +119,7 @@ async function request<T>(
       } catch {
         // HTTP status remains useful when a proxy supplies a non-JSON error page.
       }
+      if (code === "release_not_found") window.dispatchEvent(new Event(RELEASE_RETIRED_EVENT));
       if (retryBusy && attempt === 0 && response.status === 503 && code === "server_busy") {
         await wait(retryDelay(response), controller.signal);
         continue;
@@ -151,9 +162,7 @@ export async function checkApiRelease(
       request("/readyz", validate.Ready, controller.signal),
       timeout,
     ]);
-    if (ready.release_id !== releaseId) {
-      throw new Error(`Release mismatch: site ${releaseId}, query service ${ready.release_id}`);
-    }
+    if (!ready.releases.includes(releaseId)) throw new OutdatedReleaseError(releaseId, ready.releases);
     if (ready.status !== "ready" || ready.read_model_version !== contract.read_model_version) {
       throw new Error("The query API uses an incompatible read model");
     }

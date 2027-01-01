@@ -66,7 +66,8 @@ describe("API request lifecycle", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({cache: "no-store"}),
+      // Any other header would make the browser send a CORS preflight for every query.
+      expect.objectContaining({headers: {Accept: "application/json"}}),
     );
   });
 

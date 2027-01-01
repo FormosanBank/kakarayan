@@ -67,6 +67,8 @@ class Settings:
     dataset_export_timeout_seconds: float = DEFAULT_DATASET_EXPORT_TIMEOUT_SECONDS
     sqlite_cache_mib: int = DEFAULT_SQLITE_CACHE_MIB
     sqlite_mmap_mib: int = DEFAULT_SQLITE_MMAP_MIB
+    # The release before this one stays available while open pages still ask for it.
+    previous_directory: Path | None = None
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -170,6 +172,9 @@ class Settings:
                 ),
                 "KAKARAYAN_SQLITE_MMAP_MIB",
             ),
+            previous_directory=Path(
+                os.environ.get("KAKARAYAN_PREVIOUS_RELEASE_DIR", "/data/previous")
+            ).absolute(),
         )
 
     def validate(self) -> None:

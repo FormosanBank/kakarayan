@@ -33,7 +33,7 @@ from api.lookup import (
     sentence_matches,
     sentence_summaries,
 )
-from api.pool import ConnectionPool, QueryBudget, active_query_budget
+from api.pool import ConnectionPool, QueryBudget, QuerySlots, active_query_budget
 from api.records import sentence_detail, text_detail
 from api.release import ReleaseState, open_release
 from api.search import MatchMode, normalize_surface
@@ -88,11 +88,13 @@ def _key_after(cursor: str | None, fingerprint: str) -> int:
 
 
 class CorpusStore:
-    def __init__(self, state: ReleaseState, settings: Settings) -> None:
+    def __init__(
+        self, state: ReleaseState, settings: Settings, slots: QuerySlots | None = None
+    ) -> None:
         self.state = state
         self._manifest_version: tuple[int, int, int] | None = None
         self._closing = threading.Event()
-        self._pool = ConnectionPool(state.database_path, settings)
+        self._pool = ConnectionPool(state.database_path, settings, slots or QuerySlots(settings))
         with self._pool.connect() as connection:
             self._catalog = ScopeCatalog(connection)
 
@@ -123,10 +125,6 @@ class CorpusStore:
     @property
     def release_id(self) -> str:
         return str(self.state.manifest["release_id"])
-
-    def require_release(self, release_id: str) -> None:
-        if release_id != self.release_id:
-            raise ApiError(404, "release_not_found", "The requested release is not active")
 
     def check_ready(self) -> None:
         """Confirm the active manifest without using a database slot.

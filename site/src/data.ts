@@ -1,6 +1,6 @@
 import {createContext, useCallback, useEffect, useState, type Dispatch, type SetStateAction} from "react";
 
-import {apiBaseUrl, checkApiRelease} from "./apiClient";
+import {apiBaseUrl, checkApiRelease, OutdatedReleaseError, RELEASE_RETIRED_EVENT} from "./apiClient";
 import contract from "../../api/contract.json";
 import {StaticEnvelope} from "../node_modules/.cache/kakarayan-contracts/validators.cjs";
 import type {AppData, ApiEnvelope, Corpus, Language, Meta, OptionalResource, RightsCatalog} from "./types";
@@ -155,17 +155,19 @@ export function useAppData() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const retry = async () => {
       let error = "";
+      let outdated = false;
       let imageCommit: string | null = null;
       try {
         const ready = await checkApiRelease(releaseId, controller.signal);
         imageCommit = ready.image_commit ?? null;
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause);
+        outdated = cause instanceof OutdatedReleaseError;
       }
       if (controller.signal.aborted) return;
       setState((current) => {
         if (!current.data || current.data.meta.release_id !== releaseId) return current;
-        return {...current, data: {...current.data, query: {baseUrl: apiBaseUrl, available: !error, error, imageCommit}}};
+        return {...current, data: {...current.data, query: {baseUrl: apiBaseUrl, available: !error, error, outdated, imageCommit}}};
       });
       if (error) timer = setTimeout(retry, 15_000 + Math.floor(Math.random() * 1_000));
     };
@@ -175,6 +177,14 @@ export function useAppData() {
       if (timer !== undefined) clearTimeout(timer);
     };
   }, [queryAvailable, releaseId]);
+  useEffect(() => {
+    // A tab left open across two releases asks again, which reports it as outdated.
+    const recheck = () => setState((current) => current.data
+      ? {...current, data: {...current.data, query: {...current.data.query, available: false}}}
+      : current);
+    window.addEventListener(RELEASE_RETIRED_EVENT, recheck);
+    return () => window.removeEventListener(RELEASE_RETIRED_EVENT, recheck);
+  }, []);
   const retryResource = useCallback((resource: OptionalResource) => {
     setState((current) => current.data ? {...current, data: {...current.data,
       resources: {...current.data.resources, [resource]: {status: "loading", error: ""}},

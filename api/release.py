@@ -6,7 +6,7 @@ import json
 import sqlite3
 import urllib.parse
 from contextlib import AbstractContextManager, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +140,26 @@ def _fast_database_check(path: Path) -> dict[str, Any]:
     if meta.get("read_model_version") != READ_MODEL_VERSION:
         raise ReleaseError("SQLite read model is incompatible with this API image")
     return metadata
+
+
+def load_previous_release(settings: Settings, current: ReleaseState) -> ReleaseState | None:
+    """Return the retained release before this one, if this API can still serve it."""
+    directory = settings.previous_directory
+    if directory is None or not directory.is_dir():
+        return None
+    try:
+        state = load_release(
+            replace(
+                settings,
+                manifest_path=directory / "release-manifest.json",
+                database_path=directory / "formosanbank.sqlite",
+                expected_sha256=None,
+            )
+        )
+    except ReleaseError:
+        # A release from an older read model is only useful for a rollback.
+        return None
+    return state if state.manifest["release_id"] != current.manifest["release_id"] else None
 
 
 def load_release(settings: Settings) -> ReleaseState:

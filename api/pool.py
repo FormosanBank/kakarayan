@@ -85,16 +85,23 @@ def _interrupted(reason: str | None) -> ApiError:
     )
 
 
-class ConnectionPool:
-    """A fixed set of read-only connections, with fewer slots for analytical work."""
+class QuerySlots:
+    """Limits on work in the whole process, shared by every release it serves."""
 
-    def __init__(self, path: Path, settings: Settings) -> None:
-        concurrency = settings.query_concurrency
-        if settings.analytical_query_concurrency > concurrency:
+    def __init__(self, settings: Settings) -> None:
+        if settings.analytical_query_concurrency > settings.query_concurrency:
             raise ValueError("Analytical query concurrency cannot exceed total concurrency")
+        self.total = threading.BoundedSemaphore(settings.query_concurrency)
+        self.analytical = threading.BoundedSemaphore(settings.analytical_query_concurrency)
+
+
+class ConnectionPool:
+    """A fixed set of read-only connections to one release."""
+
+    def __init__(self, path: Path, settings: Settings, slots: QuerySlots) -> None:
+        concurrency = settings.query_concurrency
         self._settings = settings
-        self._query_slots = threading.BoundedSemaphore(concurrency)
-        self._analytical_slots = threading.BoundedSemaphore(settings.analytical_query_concurrency)
+        self._shared = slots
         self._connections: LifoQueue[sqlite3.Connection] = LifoQueue(concurrency)
         try:
             for _ in range(concurrency):
@@ -121,12 +128,12 @@ class ConnectionPool:
     def _slots(self, budget: QueryBudget) -> Iterator[None]:
         """Hold a total slot, and an analytical one when needed, within one bounded wait."""
         started = time.monotonic()
-        slots = [(self._query_slots, "The query service is busy. Try again shortly.")]
+        slots = [(self._shared.total, "The query service is busy. Try again shortly.")]
         if budget.workload == "analytical":
             slots.insert(
                 0,
                 (
-                    self._analytical_slots,
+                    self._shared.analytical,
                     "The analytical query service is busy. Try again shortly.",
                 ),
             )

@@ -22,11 +22,13 @@ const LocationContext = createContext<LocationValue>({path: "/", search: new URL
 interface NavigationGuardValue {
   register: (blocker: () => boolean) => () => void;
   request: (navigation?: boolean) => boolean;
+  blocked: () => boolean;
 }
 
 const NavigationGuardContext = createContext<NavigationGuardValue>({
   register: () => () => undefined,
   request: () => true,
+  blocked: () => false,
 });
 
 function normalizeRoutePath(path: string): string {
@@ -87,7 +89,8 @@ export function RoutingProvider({children}: PropsWithChildren) {
       window.removeEventListener("hashchange", update);
     };
   }, []);
-  const guard = useMemo(() => ({register, request}), [register, request]);
+  const blocked = useCallback(() => blockers.current.size > 0, []);
+  const guard = useMemo(() => ({register, request, blocked}), [register, request, blocked]);
   return (
     <NavigationGuardContext.Provider value={guard}>
       <LocationContext.Provider value={location}>{children}</LocationContext.Provider>
@@ -187,4 +190,9 @@ export function NavigationBlocker({active, message}: {active: boolean; message: 
 
 export function useNavigationPermission(): () => boolean {
   return useContext(NavigationGuardContext).request;
+}
+
+/** Report work that leaving the page would lose, without asking about it. */
+export function useUnsavedWork(): () => boolean {
+  return useContext(NavigationGuardContext).blocked;
 }

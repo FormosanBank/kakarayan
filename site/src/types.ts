@@ -150,6 +150,8 @@ export interface QueryAvailability {
   baseUrl: string;
   available: boolean;
   error: string;
+  /** The API no longer serves the release this page was built for. */
+  outdated?: boolean;
   imageCommit?: string | null;
 }
 
