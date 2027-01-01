@@ -539,6 +539,24 @@ test("the home page searches either way and remembers the language", async ({pag
   await expect(page.getByRole("combobox", {name: "Formosan language"})).toHaveValue("lang_atayal");
 });
 
+test("letters missing from common keyboards can be inserted at the cursor", async ({page}) => {
+  for (const [path, name] of [["lookup", "Tsou word"], ["", "Word, or its Chinese meaning"]] as const) {
+    await page.goto(path);
+    await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Tsou"});
+    const query = page.getByRole("textbox", {name});
+    await query.fill("mc");
+    await query.press("ArrowLeft");
+    await page.getByRole("button", {name: "ʉ", exact: true}).click();
+    await expect(query).toBeFocused();
+    await page.keyboard.type("x");
+    await expect(query).toHaveValue("mʉxc");
+    await expect(query).toHaveAttribute("autocapitalize", "none");
+    await expectAccessible(page);
+    await page.getByRole("combobox", {name: "Formosan language"}).selectOption({label: "Amis"});
+    await expect(page.getByRole("button", {name: "ʉ", exact: true})).toHaveCount(0);
+  }
+});
+
 test("an empty Formosan result offers the same words in translations", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   await page.goto("lookup?type=sentences&q=fictional&language=lang_amis");

@@ -18,6 +18,7 @@ import type {
 } from "../types";
 import {CandidateGroups} from "./CandidateGroups";
 import {Diagnostics} from "./Diagnostics";
+import {LetterKeys} from "./LetterKeys";
 import {LoadingState} from "./LoadingState";
 import {LinkedRecord, SearchResultCard} from "./SearchResultCard";
 
@@ -61,6 +62,7 @@ export function SearchTool({
   const {dialectName, languageName, locale, number, t, tx} = useI18n();
   const [params, setParams] = useSearchParams();
   const radioName = useId();
+  const queryInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState((params.get("q") ?? "").slice(0, MAX_QUERY_LENGTH));
   const [languageId, setLanguageId] = useState(selectedLanguageId ?? startingLanguage(data, params.get("language")));
   const [corpusId, setCorpusId] = useState(data.corpora.find((item) => item.id === params.get("corpus") && item.languages.includes(languageId))?.id ?? "");
@@ -353,11 +355,14 @@ export function SearchTool({
           <div
             className={`field field--query search-form__query ${direction === "translation" ? "search-form__query--wide" : ""}`}
           >
-            <label htmlFor={`query-${kind}`}>{queryLabel}</label>
+            <div className="field__heading">
+              <label htmlFor={`query-${kind}`}>{queryLabel}</label>
+              {direction === "formosan" && <LetterKeys languageId={languageId} input={queryInput} />}
+            </div>
             <input id={`query-${kind}`} value={query} maxLength={MAX_QUERY_LENGTH} onChange={(event) => {
               resetResults();
               setQuery(event.target.value);
-            }} autoComplete="off" />
+            }} ref={queryInput} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
           </div>
           <div className="search-form__actions">
             <button className="button button--primary" disabled={busy || !canSearch}>

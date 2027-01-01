@@ -285,6 +285,38 @@
   grid-template-columns: repeat(2, minmax(170px, 0.72fr)) minmax(280px, 1.6fr) 112px;
 }
 
+.field__heading {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.letter-keys {
+  display: flex;
+  gap: 4px;
+}
+
+.letter-keys button {
+  min-width: 32px;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  background: white;
+  cursor: pointer;
+  font: 500 15px/1 var(--font-body);
+}
+
+.letter-keys button:hover {
+  background: var(--surface);
+}
+
+.letter-keys button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .search-form__query--wide {
   grid-column: span 2;
 }

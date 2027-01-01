@@ -1,5 +1,6 @@
-import {useState, type FormEvent} from "react";
+import {useRef, useState, type FormEvent} from "react";
 
+import {LetterKeys} from "../components/LetterKeys";
 import {useI18n} from "../i18n";
 import {rememberLanguage, startingLanguage} from "../preferredLanguage";
 import {Link, useNavigate} from "../routing";
@@ -13,6 +14,7 @@ function HomeLookup({data}: {data: AppData}) {
   const navigate = useNavigate();
   const [languageId, setLanguageId] = useState(() => startingLanguage(data, null));
   const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
   function submit(event: FormEvent) {
     event.preventDefault();
     const text = query.trim();
@@ -31,10 +33,14 @@ function HomeLookup({data}: {data: AppData}) {
           {data.languages.map((language) => <option key={language.id} value={language.id}>{languageName(language)}</option>)}
         </select>
       </label>
-      <label className="field">
-        {tx("Word, or its Chinese meaning", "單詞或中文釋義")}
-        <input value={query} maxLength={2048} autoComplete="off" onChange={(event) => setQuery(event.target.value)} />
-      </label>
+      <div className="field">
+        <div className="field__heading">
+          <label htmlFor="home-query">{tx("Word, or its Chinese meaning", "單詞或中文釋義")}</label>
+          <LetterKeys languageId={languageId} input={input} />
+        </div>
+        <input id="home-query" ref={input} value={query} maxLength={2048} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+          onChange={(event) => setQuery(event.target.value)} />
+      </div>
       <button className="button button--primary">{t("search.submit")}</button>
     </form>
   );
