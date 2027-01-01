@@ -88,7 +88,8 @@ The API owns:
 - bounded queue waits and route-specific query deadlines;
 - health, readiness, release identity, and privacy-preserving operational records.
 
-Successful release-scoped GET responses are public and cacheable for five minutes. The data
+Successful release-scoped GET responses are public and cacheable for five minutes, and lookups may
+be shown for a day while a browser refreshes them. The data
 release is immutable, but API representations may receive bug fixes. Validation and readiness
 responses are not cached. Query length, page size, SQLite work, and export rows have high finite limits. Export
 bytes are streamed rather than buffered in API memory.

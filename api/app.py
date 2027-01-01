@@ -70,7 +70,9 @@ def _invoke_with_budget[ResultT](budget: QueryBudget, operation: Callable[[], Re
 
 
 def _cache(response: Response) -> None:
-    response.headers["Cache-Control"] = "public, max-age=300"
+    # After five minutes a browser may show its copy while it fetches a new one. The data cannot
+    # change within a release, so only a fix to the API's own output arrives one view late.
+    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=86400"
 
 
 def _record(event: str, **values: object) -> None:

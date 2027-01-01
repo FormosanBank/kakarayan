@@ -44,13 +44,13 @@ def test_health_catalogues_and_contract(client: TestClient) -> None:
     assert ready.headers["x-content-type-options"] == "nosniff"
 
     meta = client.get("/v1/meta")
-    assert meta.headers["cache-control"] == "public, max-age=300"
+    assert meta.headers["cache-control"] == "public, max-age=300, stale-while-revalidate=86400"
     assert meta.headers["x-kakarayan-release"] == meta.json()["release_id"]
     languages = client.get("/v1/languages").json()
     amis = next(item for item in languages if item["name"] == "Amis")
     language = client.get(f"/v1/releases/{release_id}/languages/{amis['id']}")
     assert language.json()["name"] == "Amis"
-    assert language.headers["cache-control"] == "public, max-age=300"
+    assert language.headers["cache-control"] == "public, max-age=300, stale-while-revalidate=86400"
 
     corpora = client.get("/v1/corpora").json()
     assert corpora[0]["name"] == "TestCorpus"
