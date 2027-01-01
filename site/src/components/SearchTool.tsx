@@ -94,6 +94,7 @@ export function SearchTool({
   // A link, a reload, and browser history all show their results without another click.
   const urlSearchRef = useRef(Boolean(params.get("q")));
   const acceptedParams = useRef(scopeKey(params));
+  const seenParams = useRef(params);
 
   const selectedLanguage = data.languages.find((language) => language.id === languageId);
   const selectedTranslationLanguage = translationLanguageName(translationLanguage, locale);
@@ -135,6 +136,10 @@ export function SearchTool({
   }, [setNotice]);
 
   useEffect(() => {
+    // Refreshed site data also runs this effect, sometimes just before a finished search updates
+    // the address. Only a changed address is a navigation.
+    if (seenParams.current === params) return;
+    seenParams.current = params;
     const encoded = scopeKey(params);
     if (acceptedParams.current === encoded) return;
     acceptedParams.current = encoded;
