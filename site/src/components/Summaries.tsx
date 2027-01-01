@@ -1,7 +1,7 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useState} from "react";
 
 import {summaries} from "../apiClient";
-import {apiErrorMessage, isAbortError} from "../apiErrors";
+import {apiErrorMessage} from "../apiErrors";
 import {spreadsheetCell} from "../exportText";
 import {useI18n} from "../i18n";
 import {useSearchParams} from "../routing";
@@ -41,38 +41,30 @@ export function Summaries({data, active = true}: {data: AppData; active?: boolea
   const dialect = language?.dialects.find((value) => value === params.get("summary_dialect")) ?? "";
   const kind = TABLE_KINDS.find((value) => value === params.get("summary_table")) ?? "source";
   const scope = JSON.stringify([data.meta.release_id, languageId, corpusId, dialect]);
-  const [state, setState] = useState<{scope: string; busy: boolean; result: SummaryResult | null; error: string} | null>(null);
-  const current = state?.scope === scope ? state : null;
-  const result = current?.result ?? null;
-  const busy = current?.busy ?? false;
-  const error = current?.error ?? "";
-  const controller = useRef<AbortController | null>(null);
+  const [loaded, setLoaded] = useState<{scope: string; result?: SummaryResult; error?: string} | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const current = loaded?.scope === scope ? loaded : null;
+  const result = current?.result;
+  const unavailable = Boolean(data.query.error);
   const corpora = data.corpora.filter((corpus) => !languageId || corpus.languages.includes(languageId));
 
-  useEffect(() => () => controller.current?.abort(), [scope, active]);
+  // Summaries are computed when a release is built, so choosing a scope shows them directly.
+  useEffect(() => {
+    if (!languageId || !active || unavailable) return;
+    const controller = new AbortController();
+    summaries(data.meta.release_id, languageId, corpusId, dialect, controller.signal).then(
+      (value) => setLoaded({scope, result: value}),
+      (cause: unknown) => {
+        if (!controller.signal.aborted) setLoaded({scope, error: apiErrorMessage(cause, tx)});
+      },
+    );
+    return () => controller.abort();
+  }, [active, attempt, corpusId, data.meta.release_id, dialect, languageId, scope, tx, unavailable]);
 
   function select(values: Record<string, string>) {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(values)) next.set(`summary_${key}`, value);
     setParams(next);
-  }
-
-  async function run() {
-    if (!languageId || !active) return;
-    controller.current?.abort();
-    const next = new AbortController();
-    controller.current = next;
-    setState({scope, busy: true, error: "", result: null});
-    try {
-      const value = await summaries(data.meta.release_id, languageId, corpusId, dialect, next.signal);
-      if (!next.signal.aborted && controller.current === next) setState({scope, busy: false, error: "", result: value});
-    } catch (cause) {
-      if (!next.signal.aborted && !isAbortError(cause) && controller.current === next) {
-        setState({scope, busy: false, error: apiErrorMessage(cause, tx), result: null});
-      }
-    } finally {
-      if (next.signal.aborted && controller.current === next) setState(null);
-    }
   }
 
   const currentRows = result ? rows(result, kind) : [];
@@ -109,30 +101,23 @@ export function Summaries({data, active = true}: {data: AppData; active?: boolea
             </select>
           </label>
         </div>
-        <div className="button-row">
-          <button className="button button--primary" disabled={!languageId || busy || Boolean(data.query.error)} onClick={() => void run()}>
-            {busy ? tx("Computing…", "計算中…") : tx("Compute summaries", "計算摘要")}
-          </button>
-          {busy && (
-            <button className="text-button" type="button" onClick={() => controller.current?.abort()}>
-              {tx("Cancel", "取消")}
-            </button>
-          )}
-        </div>
       </div>
-      {error && (
+      {languageId && unavailable && !result && (
+        <p className="callout callout--error">{tx("Corpus summaries are temporarily unavailable.", "語料摘要暫時無法使用。")}</p>
+      )}
+      {current?.error && (
         <div className="callout callout--error callout--action">
-          <span>{error}</span>
-          <button className="text-button" type="button" onClick={() => void run()}>
+          <span>{current.error}</span>
+          <button className="text-button" type="button" onClick={() => { setLoaded(null); setAttempt((value) => value + 1); }}>
             {tx("Try again", "重試")}
           </button>
         </div>
       )}
-      {busy && (
+      {languageId && !unavailable && !current && (
         <LoadingState
           columns={[tx("Form", "形式"), tx("Count", "數量")]}
           kind="table"
-          label={tx("Computing corpus summary", "正在計算語料摘要")}
+          label={tx("Loading corpus summary", "正在載入語料摘要")}
         />
       )}
       {result && (

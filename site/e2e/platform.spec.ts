@@ -714,15 +714,15 @@ test("research preview, finite recipe, export, and summaries share the API", asy
   expect((await exportDownload).suggestedFilename()).toMatch(/\.zip$/u);
 
   await page.getByRole("tab", {name: "Linguistic summaries"}).click();
-  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption({label: "Amis"});
   let releaseSummary = () => undefined;
   const summaryGate = new Promise<void>((resolve) => { releaseSummary = resolve; });
   await page.route(/\/summaries\?/u, async (route) => {
     await summaryGate;
     await route.continue();
   });
-  await page.getByRole("button", {name: "Compute summaries"}).click();
-  await expect(page.locator(".summaries .loading-state--table")).toContainText("Computing corpus summary");
+  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption("");
+  await page.getByRole("combobox", {name: "Language", exact: true}).selectOption({label: "Amis"});
+  await expect(page.locator(".summaries .loading-state--table")).toContainText("Loading corpus summary");
   releaseSummary();
   const summaryTable = page.locator(".summary-table");
   await expect(summaryTable).toBeVisible();
@@ -738,12 +738,11 @@ test("research preview, finite recipe, export, and summaries share the API", asy
 });
 
 test("summary scopes survive reload, history, and builder edits", async ({page}) => {
+  const loaded = page.waitForResponse(/\/summaries\?/u);
   await page.goto("research?view=summaries&language=lang_amis&summary_dialect=Xiuguluan&summary_table=normalized");
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Language", exact: true})).toHaveValue("lang_amis");
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Dialect", exact: true})).toHaveValue("Xiuguluan");
-  const computed = page.waitForResponse(/\/summaries\?/u);
-  await page.getByRole("button", {name: "Compute summaries"}).click();
-  expect(new URL((await computed).url()).searchParams.get("dialect")).toBe("Xiuguluan");
+  expect(new URL((await loaded).url()).searchParams.get("dialect")).toBe("Xiuguluan");
   await expect(page.locator(".summary-table").getByRole("columnheader", {name: "Normalized forms"})).toBeVisible();
   await page.getByRole("tab", {name: "Distribution", exact: true}).click();
   await expect(page).toHaveURL(/summary_table=distribution/u);
@@ -758,7 +757,6 @@ test("summary scopes survive reload, history, and builder edits", async ({page})
   await expect(page.locator(".summaries").getByRole("combobox", {name: "Dialect", exact: true})).toHaveValue("Xiuguluan");
   await page.locator(".summaries").getByRole("combobox", {name: "Language", exact: true}).selectOption("");
   await expect(page.locator(".summary-table")).toHaveCount(0);
-  await expect(page.getByRole("button", {name: "Compute summaries"})).toBeDisabled();
 });
 
 test("dataset previews isolate and retry one XML-level failure", async ({page}) => {
