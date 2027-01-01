@@ -806,12 +806,12 @@ test("summary scopes survive reload, history, and builder edits", async ({page})
 test("dataset previews isolate and retry one XML-level failure", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   const requests = {sentence: 0, word: 0, morpheme: 0};
-  let failWordOnce = true;
+  // Adding a level restarts the previews, so every request fails until the retry.
+  let failWord = true;
   await page.route(/\/datasets\/preview\?/u, async (route) => {
     const level = new URL(route.request().url()).searchParams.get("record_level") as keyof typeof requests;
     requests[level] += 1;
-    if (level === "word" && failWordOnce) {
-      failWordOnce = false;
+    if (level === "word" && failWord) {
       await route.fulfill({
         status: 504,
         contentType: "application/json",
@@ -838,6 +838,7 @@ test("dataset previews isolate and retry one XML-level failure", async ({page}) 
   await expect(page.getByRole("button", {name: "Download dataset"})).toBeDisabled();
 
   const beforeRetry = {...requests};
+  failWord = false;
   await previewTabs.getByRole("tab", {name: /Word/iu}).click();
   await page.getByRole("button", {name: "Retry W preview"}).click();
   await expect(page.locator(".builder__preview").getByRole("table")).toBeVisible();
