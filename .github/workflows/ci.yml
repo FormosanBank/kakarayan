@@ -84,7 +84,6 @@ jobs:
 
       # The host's own service definition, with plain HTTP and invented data.
       - name: Restart the deployed stack without failing a request
-        working-directory: deploy/lightsail
         env:
           KAKARAYAN_HOSTNAME: http://localhost
           KAKARAYAN_CORS_ORIGINS: https://formosanbank.github.io
@@ -93,7 +92,9 @@ jobs:
           KAKARAYAN_REQUEST_BURST: 60000
         run: |
           uv run python -m api.prepare_release \
-            --manifest ../../build/container-fixture/release-manifest.json --data-root data
+            --manifest build/container-fixture/release-manifest.json \
+            --data-root deploy/lightsail/data
+          cd deploy/lightsail
           sudo chown -R 10001:10001 data
           trap 'docker compose logs api caddy | tail -40; docker compose down; sudo rm -r data' EXIT
           docker compose up -d --wait api caddy
