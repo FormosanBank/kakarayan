@@ -9,6 +9,9 @@ exports.
 - Case-insensitive matching uses Unicode case folding.
 - Orthographic forms retain diacritics, apostrophes, and internal punctuation. Surrounding
   whitespace and punctuation are removed.
+- The curly and modifier apostrophes that phones type (`’`, `‘`, `ʼ`, `ʻ`, `＇`) match the
+  straight `'` that FormosanBank writes. In a typed Formosan query this includes the first and
+  last character, because a glottal stop can begin or end a word.
 - Translation and gloss text collapses repeated whitespace and removes surrounding
   punctuation. Internal punctuation and characters are preserved.
 - Empty normalized queries are invalid.

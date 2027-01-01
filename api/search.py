@@ -18,13 +18,24 @@ _EDGE_PUNCTUATION = "".join(
 # "-an", "=ku", "<um>", and "*" are part of how a linguist writes the form.
 _SENTENCE_PUNCTUATION = ' \t\n\r.,;:!?^"()[]…“”„«»「」『』，。！？、；：（）〈〉《》【】'
 _WINDOW_CHARS = 2048
+# Phones type a curly mark for the apostrophe key. FormosanBank writes the straight one.
+_APOSTROPHES = str.maketrans(dict.fromkeys("’‘ʼʻ＇", "'"))
+
+
+def _fold(value: str) -> str:
+    return (value if value.isascii() else value.translate(_APOSTROPHES)).casefold()
 
 
 def normalize_surface(value: str | None) -> str:
     """Normalize one orthographic form without discarding phonemic marks."""
     if not value:
         return ""
-    return unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION).casefold()
+    return _fold(unicodedata.normalize("NFC", value).strip(_EDGE_PUNCTUATION))
+
+
+def normalize_surface_query(value: str) -> str:
+    """Normalize a typed form, where a curly mark at either end is a letter and not a quote."""
+    return normalize_surface(value.translate(_APOSTROPHES))
 
 
 def spelling(value: str) -> str:
@@ -37,7 +48,7 @@ def normalize_text(value: str | None) -> str:
     if not value:
         return ""
     collapsed = " ".join(unicodedata.normalize("NFC", value).split())
-    return collapsed.strip(_EDGE_PUNCTUATION).casefold()
+    return _fold(collapsed.strip(_EDGE_PUNCTUATION))
 
 
 def _match_offset(text: str, needle: str) -> int:

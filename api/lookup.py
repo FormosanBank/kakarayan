@@ -23,7 +23,7 @@ from api.layout import (
     WORDS,
     gram_token,
 )
-from api.search import MatchMode, match_snippet, normalize_surface, normalize_text
+from api.search import MatchMode, match_snippet, normalize_surface_query, normalize_text
 
 SearchDirection = Literal["formosan", "translation"]
 TierRequirement = Literal["translation", "audio", "phonology", "interlinear", "unclear"]
@@ -137,7 +137,7 @@ class Match:
         direction: SearchDirection,
         translation_language: str | None,
     ) -> Match:
-        query = normalize_surface(q) if direction == "formosan" else normalize_text(q)
+        query = normalize_surface_query(q) if direction == "formosan" else normalize_text(q)
         if not query:
             raise ApiError(422, "invalid_parameter", "The query is empty after normalization")
         if BOUNDARY in query or "\0" in query:
