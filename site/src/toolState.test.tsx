@@ -62,6 +62,16 @@ it("cancels before debounce and retries without a stranded skeleton", async () =
   expect(screen.getByRole("table")).toBeVisible();
 });
 
+it("leaves the address and history alone until the visitor changes something", async () => {
+  const entries = window.history.length;
+  await mount(); await tick();
+  expect(window.location.search).toBe("?language=lang_amis");
+  expect(window.history.length).toBe(entries);
+  fireEvent.change(screen.getByLabelText("File type"), {target: {value: "tsv"}});
+  await tick();
+  expect(new URLSearchParams(window.location.search).get("target")).toBe("eng");
+});
+
 it("keeps format changes out of preview work and uses the finite export schema", async () => {
   await mount(); await tick();
   expect(datasetPreview).toHaveBeenCalledTimes(1);
