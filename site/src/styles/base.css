@@ -410,6 +410,10 @@ h3 {
   text-align: center;
 }
 
+.empty-state .button-row {
+  justify-content: center;
+}
+
 .empty-state h2 {
   margin-bottom: 8px;
   font-size: 20px;

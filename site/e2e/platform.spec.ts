@@ -565,6 +565,15 @@ test("an empty Formosan result offers the same words in translations", async ({p
   await expect(page.getByRole("combobox", {name: "Search text language"})).toHaveValue("translation:eng");
 });
 
+test("an exact search without results offers longer matches", async ({page}) => {
+  await disableServiceWorkerForRouting(page);
+  await page.goto("lookup?type=dictionary&q=lim&language=lang_amis");
+  await page.getByRole("button", {name: "Search for anything containing “lim”"}).click();
+  await expect(page.locator(".dictionary-entry h2").first()).toContainText("lima");
+  await expect(page).toHaveURL(/mode=contains/u);
+  await expect(page.getByRole("button", {name: /Search for anything containing/u})).toHaveCount(0);
+});
+
 test("lookup and record requests never leave stale results on screen", async ({page}) => {
   await disableServiceWorkerForRouting(page);
   let holdSearch = false;

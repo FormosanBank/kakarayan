@@ -32,7 +32,7 @@ The executable golden cases are in `tests/fixtures/search-semantics.json`.
 - `prefix`: the complete normalized value starts with the normalized query.
 - `contains`: the normalized value contains the normalized query.
 
-Contains is the interface default. Searching `where should` does not exactly equal
+Sentence lookup starts with contains and dictionary lookup with exact. Searching `where should` does not exactly equal
 `If we reap the rice, where should we dry it?`; it is a contains match. Highlights use
 the normalized match positions mapped back to the unchanged displayed spelling, including
 case-fold expansions, combining marks, and nonbreaking spaces.

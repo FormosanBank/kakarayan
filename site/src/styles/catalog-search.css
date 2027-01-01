@@ -157,13 +157,6 @@
 
 .corpus-actions,
 .detail-actions,
-.button-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
 .detail-actions {
   margin: -20px 0 48px;
 }

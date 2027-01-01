@@ -262,9 +262,9 @@ export function SearchTool({
     setDirection("translation");
   }
 
-  function searchTranslations() {
+  function searchContaining(inDirection: SearchDirection) {
     const next = new URLSearchParams(params);
-    next.set("direction", "translation");
+    next.set("direction", inDirection);
     next.set("mode", "contains");
     setParams(next);
   }
@@ -466,11 +466,18 @@ export function SearchTool({
       {notice && <p className="search-notice" role="status">{notice}</p>}
       {!busy && searched && resultCount === 0 && <div className="empty-state">
         <p>{t("search.noResults")}</p>
-        {direction === "formosan" && translationLanguage && (
-          <button className="button button--quiet" type="button" onClick={searchTranslations}>
-            {tx(`Search ${selectedTranslationLanguage} translations for “${query.trim()}”`, `在${selectedTranslationLanguage}翻譯中搜尋「${query.trim()}」`)}
-          </button>
-        )}
+        <div className="button-row">
+          {match !== "contains" && (
+            <button className="button button--quiet" type="button" onClick={() => searchContaining(direction)}>
+              {tx(`Search for anything containing “${query.trim()}”`, `搜尋包含「${query.trim()}」的內容`)}
+            </button>
+          )}
+          {direction === "formosan" && translationLanguage && (
+            <button className="button button--quiet" type="button" onClick={() => searchContaining("translation")}>
+              {tx(`Search ${selectedTranslationLanguage} translations for “${query.trim()}”`, `在${selectedTranslationLanguage}翻譯中搜尋「${query.trim()}」`)}
+            </button>
+          )}
+        </div>
       </div>}
 
       {linkedRecord && !data.query.error && (
