@@ -37,6 +37,10 @@ Contains is the interface default. Searching `where should` does not exactly equ
 the normalized match positions mapped back to the unchanged displayed spelling, including
 case-fold expansions, combining marks, and nonbreaking spaces.
 
+Dictionary results list complete matches first, then the other prefix or contains matches.
+Within each group the most common word in the language comes first. Sentence results follow
+source order.
+
 These definitions apply in both directions. A Formosan-direction sentence query searches
 original, standardized, and alternate `FORM` values at S, W, and M levels, plus the selected
 token projection. Dictionary lookup searches the token projection and owner-level W and M

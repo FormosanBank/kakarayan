@@ -253,9 +253,12 @@ CREATE UNIQUE INDEX texts_id ON texts(id);
 """
 
 _HEADWORDS = f"""
+-- The most common words come first, so results read in key order are also ranked.
 CREATE TEMP TABLE attested AS
-SELECT DENSE_RANK() OVER (ORDER BY language, headword) AS headword_key, *
+SELECT DENSE_RANK() OVER (ORDER BY language, uses DESC, headword) AS headword_key, *
 FROM (
+  SELECT *, SUM(source <> {SENTENCE_SOURCE}) OVER (PARTITION BY language, headword) AS uses
+  FROM (
   SELECT c.language, COALESCE(r.normalized, r.surface) AS headword, s.key AS sentence,
          s.scope, r.surface AS display, {TOKEN_SOURCE} AS source,
          r.has_word * 2 AS level, r.key AS owner
@@ -273,7 +276,8 @@ FROM (
   JOIN scopes c ON c.key = s.scope
   WHERE r.level = 1 AND one_word(COALESCE(r.normalized, r.text))
 )
-WHERE headword <> '';
+WHERE headword <> ''
+);
 
 CREATE TABLE headwords (
   key INTEGER PRIMARY KEY, language INTEGER NOT NULL, headword TEXT NOT NULL

@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from api.errors import ApiError
@@ -149,6 +149,11 @@ class Match:
         }[mode]
         language = translation_language if direction == "translation" else None
         return cls(query, mode, direction, needle, language or None)
+
+    def exactly(self) -> Match:
+        """Return the match for complete values only."""
+        needle = f"{BOUNDARY}{self.query}{BOUNDARY}"
+        return replace(self, mode="exact", needle=needle)
 
     def index(self, name: str, catalog: ScopeCatalog) -> tuple[str, str]:
         """Return the full-text table for this needle and the expression to match in it."""
