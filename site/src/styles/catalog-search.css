@@ -110,7 +110,7 @@
 .detail-metadata {
   display: grid;
   gap: 0;
-  margin: 20px 0 0;
+  margin: 20px 0;
 }
 
 .mini-stats div,

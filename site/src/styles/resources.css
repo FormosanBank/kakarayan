@@ -207,7 +207,7 @@
 .file-mark,
 .task-mark {
   display: grid;
-  width: 46px;
+  width: 58px;
   height: 32px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
