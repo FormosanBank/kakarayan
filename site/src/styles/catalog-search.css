@@ -262,6 +262,10 @@
   background: var(--surface);
 }
 
+.search-intent__options input:disabled + span strong {
+  color: inherit;
+}
+
 .search-intent__options input:focus-visible + span {
   position: relative;
   z-index: 1;
@@ -556,6 +560,11 @@
   margin-left: auto;
   color: var(--muted);
   font: 400 12px/1.6 var(--font-mono);
+}
+
+.dictionary-entry__corpora a {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 details.dictionary-entry__corpora {

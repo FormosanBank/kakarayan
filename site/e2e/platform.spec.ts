@@ -881,12 +881,20 @@ test("tool layouts reflow in both locales and respect reduced motion", async ({p
     await page.getByRole("button", {name: locale === "en" ? "EN English" : "繁中 Traditional Chinese", exact: true}).click();
     for (const width of [320, 375, 768, 1280]) {
       await page.setViewportSize({width, height: 900});
-      for (const route of ["lookup", "learn", "research?language=lang_amis", "developers", "downloads"]) {
+      for (const route of [
+        "", "lookup", "lookup?type=dictionary&q=lima&language=lang_amis", "learn", "research?language=lang_amis",
+        "developers", "downloads", "about", "docs", "explore", "models",
+      ]) {
         await page.goto(route);
         await page.evaluate(() => { document.documentElement.style.scrollbarGutter = "stable"; });
         await expect(page.getByRole("heading", {level: 1})).toBeVisible();
         await expect(page.locator("html")).toHaveAttribute("lang", locale);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${locale} ${width} ${route}`).toBe(true);
+        // Late content must not push a visible footer down, and small buttons must stay tappable.
+        expect((await page.locator(".footer").boundingBox())?.y, `${width} ${route} footer`).toBeGreaterThanOrEqual(900);
+        for (const button of await page.locator(".text-button:visible").all()) {
+          expect((await button.boundingBox())?.height, `${width} ${route} button`).toBeGreaterThanOrEqual(24);
+        }
       }
     }
   }
