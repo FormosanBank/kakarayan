@@ -124,10 +124,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             state = await asyncio.to_thread(load_release, configured)
             previous = await asyncio.to_thread(load_previous_release, configured, state)
             slots = QuerySlots(configured)
-            for item in filter(None, (state, previous)):
-                opened = CorpusStore(item, configured, slots)
-                app.state.stores[opened.release_id] = opened
-            app.state.store = app.state.stores[state.manifest["release_id"]]
+            current = CorpusStore(state, configured, slots)
+            app.state.stores[current.release_id] = current
+            if previous:
+                # Only open pages need the previous release. It never blocks the current one.
+                with suppress(sqlite3.Error):
+                    opened = CorpusStore(previous, configured, slots)
+                    app.state.stores[opened.release_id] = opened
+            app.state.store = current
             _record(
                 "startup",
                 status="ready",
@@ -139,7 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 sqlite_mmap_mib=configured.sqlite_mmap_mib,
                 duration_ms=round((time.perf_counter() - started) * 1000),
             )
-            threading.Thread(target=app.state.store.warm, name="warm", daemon=True).start()
+            threading.Thread(target=current.warm, name="warm", daemon=True).start()
         except (OSError, ValueError, ReleaseError, sqlite3.Error) as error:
             _record(
                 "startup",

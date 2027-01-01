@@ -37,6 +37,10 @@ from publisher.read_model import STORAGE, add_scopes, create_storage
 from publisher.tables import delimited_cell
 from publisher.xml_records import Projection, SourceError, project_xml, text_language
 
+# The split affects where SQLite places pages, so it must not follow the machine's CPU count:
+# two builds of one commit have to produce the same bytes.
+_SHARDS = 48
+
 _FORM_TIERS = {"standard": STANDARD, "original": ORIGINAL, "alternate": ALTERNATE}
 _ANNOTATION = ("kind", "xml_lang", "version", "notes", "attributes_json", "inline_markup_json")
 
@@ -453,7 +457,7 @@ def ingest(
 ) -> tuple[sqlite3.Connection, tuple[str, ...]]:
     """Return the populated read model, with its search text attached as ``search_source``."""
     workers = os.cpu_count() or 1
-    jobs = list(enumerate(_shard_paths(release_order(paths, repo), workers * 4)))
+    jobs = list(enumerate(_shard_paths(release_order(paths, repo), _SHARDS)))
     build = partial(_build_shard, repo=repo, audio_sources=audio_sources, root=workspace)
     if len(jobs) == 1:
         shards = [build(jobs[0])]
