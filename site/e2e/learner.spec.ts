@@ -76,6 +76,11 @@ test("local study data backs up and restores without losing fields", async ({pag
   expect(backup.cards).toHaveLength(1);
   expect(backup.cards[0]).toMatchObject({direction: "recognition", audioReferences: [], tags: ["backup"]});
 
+  // Grading the only due card says when to come back instead of leaving a blank page.
+  await page.getByRole("button", {name: "Show answer"}).click();
+  await page.getByRole("button", {name: "Easy"}).click();
+  await expect(page.locator(".study-deck .empty-state")).toContainText("Nothing is due. The next card is due");
+
   await page.getByText(/All local cards/u).click();
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", {name: "Delete all local cards"}).click();
@@ -111,7 +116,7 @@ test("local study data backs up and restores without losing fields", async ({pag
   );
   await page.reload();
   await expect(page.getByRole("heading", {name: "practice front"})).toBeVisible();
-  await expect(page.locator(".deck-toolbar")).toContainText("1 cards");
+  await expect(page.locator(".deck-toolbar")).toContainText("1 card ");
   await page.locator('input[type="file"][accept*="json"]').setInputFiles(file);
   await expect(page.getByRole("status").filter({hasText: "Added 1 card"})).toContainText("1 already on this device was kept unchanged.");
   await expect(page.locator(".deck-toolbar")).toContainText("2 cards");

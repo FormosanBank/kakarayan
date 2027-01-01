@@ -350,8 +350,7 @@
     flex-direction: column;
   }
 
-  .summary-stats,
-  .queue-summary {
+  .summary-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -388,7 +387,7 @@
     padding: 28px 20px;
   }
 
-  .review-card h3 {
+  .review-card h2 {
     margin: 28px 0;
   }
 
@@ -434,8 +433,7 @@
   }
 
   .home-stats__grid,
-  .summary-stats,
-  .queue-summary {
+  .summary-stats {
     grid-template-columns: 1fr;
   }
 

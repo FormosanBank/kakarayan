@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useState, type ChangeEvent} from "react";
 
 import {useI18n} from "../i18n";
+import {Link} from "../routing";
 import {
   cardsAsAnkiTsv,
   cardsAsCsv,
@@ -36,7 +37,7 @@ export function StudyDeck({
   languageId: string;
   dialect: string;
 }) {
-  const {number, t, tx} = useI18n();
+  const {locale, number, t, tx} = useI18n();
   const [cards, setCards] = useState<StudyCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -72,6 +73,9 @@ export function StudyDeck({
     [cards, now],
   );
   const current = due[0];
+  const dueTime = (value: string) =>
+    new Intl.DateTimeFormat(locale, {dateStyle: "medium", timeStyle: "short"}).format(new Date(value));
+  const nextDue = current ? undefined : cards.map((card) => card.dueAt).sort()[0];
   const queues = {
     new: cards.filter((card) => card.repetitions === 0 && card.lapses === 0).length,
     learning: cards.filter(
@@ -190,39 +194,65 @@ export function StudyDeck({
     <section className="study-deck">
       <div className="deck-toolbar">
         <div>
-          <strong>{number(cards.length)}</strong> {tx("cards", "張卡片")} ·{" "}
+          <strong>{number(cards.length)}</strong> {tx(cards.length === 1 ? "card" : "cards", "張卡片")} ·{" "}
           <strong>{number(due.length)}</strong> {t("deck.due")}
         </div>
-        <div className="button-row">
-          <button className="button button--quiet" onClick={backup} disabled={!cards.length}>
-            {t("deck.export")}
-          </button>
-          <button
-            className="button button--quiet"
-            onClick={() =>
-              download(cardsAsAnkiTsv(cards), "kakarayan-anki.tsv", "text/tab-separated-values")
-            }
-            disabled={!cards.length}
-          >
-            Anki TSV
-          </button>
-          <button
-            className="button button--quiet"
-            onClick={() =>
-              download(cardsAsCsv(cards), "kakarayan-study.csv", "text/csv;charset=utf-8")
-            }
-            disabled={!cards.length}
-          >
-            CSV
-          </button>
-          <label className="button button--quiet file-button">
-            {t("deck.import")}
-            <input type="file" accept="application/json,.json" onChange={restore} />
-          </label>
-        </div>
+        {cards.length > 0 && (
+          <dl className="queue-summary">
+            <div><dt>{tx("New", "新卡")}</dt><dd>{number(queues.new)}</dd></div>
+            <div><dt>{tx("Learning", "學習中")}</dt><dd>{number(queues.learning)}</dd></div>
+            <div><dt>{tx("Review", "複習")}</dt><dd>{number(queues.review)}</dd></div>
+          </dl>
+        )}
       </div>
       {error && <p className="callout callout--error">{error}</p>}
       {notice && <p className="callout callout--info" role="status">{notice}</p>}
+      {!cards.length && <div className="empty-state">{t("deck.empty")}</div>}
+      {nextDue && (
+        <div className="empty-state" role="status">
+          {tx(`Nothing is due. The next card is due ${dueTime(nextDue)}.`, `目前沒有到期的卡片。下一張卡片於 ${dueTime(nextDue)} 到期。`)}
+        </div>
+      )}
+      {current && (
+        <article className="review-card">
+          <span>{current.deck}{current.restoredAt && <> · {tx("restored card", "還原的卡片")}</>}</span>
+          <h2>{current.direction === "production" ? current.back : current.front}</h2>
+          {!showAnswer ? (
+            <button className="button button--primary" onClick={() => setShowAnswer(true)}>
+              {tx("Show answer", "顯示答案")}
+            </button>
+          ) : (
+            <>
+              <div className="review-answer">
+                {current.direction === "production" ? current.front : current.back}
+              </div>
+              <div className="grade-row" aria-label={tx("Review grade", "複習評分")}>
+                {(["again", "hard", "good", "easy"] as Grade[]).map((gradeValue) => (
+                  <button key={gradeValue} onClick={() => grade(gradeValue)}>
+                    {{
+                      again: tx("Again", "重來"),
+                      hard: tx("Hard", "困難"),
+                      good: tx("Good", "良好"),
+                      easy: tx("Easy", "簡單"),
+                    }[gradeValue]}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {current.source && showAnswer && (
+            <small>
+              {current.restoredAt
+                ? <>{tx("Unverified source from a backup file:", "來自備份檔、未經驗證的來源：")} {current.source.recordId}</>
+                : <Link to={`/lookup?${new URLSearchParams({type: "sentences", record: current.source.recordId})}`}>{tx("Open the source sentence", "開啟來源例句")}</Link>}
+              {" · "}{tx("release", "資料版本")} {current.source.releaseId}
+            </small>
+          )}
+          {current.audioReferences.length > 0 && (
+            <small>{number(current.audioReferences.length)} {tx("source audio reference(s) retained", "筆來源音訊參照已保留")}</small>
+          )}
+        </article>
+      )}
       <details className="manual-card">
         <summary>{tx("Create a card", "建立卡片")}</summary>
         <div className="manual-card__form">
@@ -255,77 +285,14 @@ export function StudyDeck({
         </div>
       </details>
       {cards.length > 0 && (
-        <dl className="queue-summary">
-          <div>
-            <dt>{tx("Due", "到期")}</dt>
-            <dd>{number(due.length)}</dd>
-          </div>
-          <div>
-            <dt>{tx("New", "新卡")}</dt>
-            <dd>{number(queues.new)}</dd>
-          </div>
-          <div>
-            <dt>{tx("Learning", "學習中")}</dt>
-            <dd>{number(queues.learning)}</dd>
-          </div>
-          <div>
-            <dt>{tx("Review", "複習")}</dt>
-            <dd>{number(queues.review)}</dd>
-          </div>
-        </dl>
-      )}
-      {staleCards.length > 0 && (
-        <p className="callout callout--warning">
-          {tx(
-            `${staleCards.length} cited card${staleCards.length === 1 ? "" : "s"} came from an older data release. The saved text is unchanged; open a fresh corpus result before treating it as current.`,
-            `${number(staleCards.length)} 張附引用卡片來自較舊的資料版本。已儲存文字未變；請開啟最新語料結果後再視為現行資料。`,
-          )}
-        </p>
-      )}
-      {!cards.length && <div className="empty-state">{t("deck.empty")}</div>}
-      {current && (
-        <article className="review-card">
-          <span>{current.deck} · {current.restoredAt ? tx("restored card", "還原的卡片") : tx("local card", "本機卡片")}</span>
-          <h2>{current.direction === "production" ? current.back : current.front}</h2>
-          {!showAnswer ? (
-            <button className="button button--primary" onClick={() => setShowAnswer(true)}>
-              {tx("Show answer", "顯示答案")}
-            </button>
-          ) : (
-            <>
-              <div className="review-answer">
-                {current.direction === "production" ? current.front : current.back}
-              </div>
-              <div className="grade-row" aria-label={tx("Review grade", "複習評分")}>
-                {(["again", "hard", "good", "easy"] as Grade[]).map((gradeValue) => (
-                  <button key={gradeValue} onClick={() => grade(gradeValue)}>
-                    {{
-                      again: tx("again", "重來"),
-                      hard: tx("hard", "困難"),
-                      good: tx("good", "良好"),
-                      easy: tx("easy", "簡單"),
-                    }[gradeValue]}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {current.source && (
-            <small>
-              {current.restoredAt
-                ? tx("Unverified source from a backup file:", "來自備份檔、未經驗證的來源：")
-                : tx("Source", "來源")}{" "}
-              {current.source.recordId} · {tx("release", "資料版本")} {current.source.releaseId}
-            </small>
-          )}
-          {current.audioReferences.length > 0 && (
-            <small>{number(current.audioReferences.length)} {tx("source audio reference(s) retained", "筆來源音訊參照已保留")}</small>
-          )}
-        </article>
-      )}
-      {cards.length > 0 && (
         <details className="card-inventory">
           <summary>{tx("All local cards", "所有本機卡片")} ({number(cards.length)})</summary>
+          {staleCards.length > 0 && (
+            <p>{tx(
+              `${staleCards.length} saved from an older data release. Open the source to see the current text.`,
+              `${number(staleCards.length)} 張儲存自較舊的資料版本。開啟來源可查看目前的文字。`,
+            )}</p>
+          )}
           <label className="field">
             {tx("Filter cards, decks, or tags", "篩選卡片、牌組或標籤")}
             <input value={filter} onChange={(event) => setFilter(event.target.value)} />
@@ -349,6 +316,33 @@ export function StudyDeck({
           </button>
         </details>
       )}
+      <div className="button-row deck-files">
+        <button className="button button--quiet" onClick={backup} disabled={!cards.length}>
+          {t("deck.export")}
+        </button>
+        <button
+          className="button button--quiet"
+          onClick={() =>
+            download(cardsAsAnkiTsv(cards), "kakarayan-anki.tsv", "text/tab-separated-values")
+          }
+          disabled={!cards.length}
+        >
+          Anki TSV
+        </button>
+        <button
+          className="button button--quiet"
+          onClick={() =>
+            download(cardsAsCsv(cards), "kakarayan-study.csv", "text/csv;charset=utf-8")
+          }
+          disabled={!cards.length}
+        >
+          CSV
+        </button>
+        <label className="button button--quiet file-button">
+          {t("deck.import")}
+          <input type="file" accept="application/json,.json" onChange={restore} />
+        </label>
+      </div>
     </section>
   );
 }
