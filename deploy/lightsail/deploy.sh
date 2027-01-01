@@ -113,6 +113,10 @@ main() {
   # The new release is serving, so a cleanup failure must not fail the deploy.
   docker compose run --rm --no-deps api .venv/bin/python -m api.prepare_release \
     --prune --data-root /data < /dev/null || echo "warning: old generations were not removed" >&2
+  docker image ls kakarayan-api --format '{{.Tag}}' \
+    | { grep -vxF -e "$commit" -e "$previous_commit" || true; } \
+    | xargs -r -I{} docker image rm "kakarayan-api:{}" > /dev/null \
+    || echo "warning: old images were not removed" >&2
   echo "deployed $image with $release"
   status
 }
